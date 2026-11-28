@@ -72,7 +72,7 @@ cmake --build build -j
 ./build/marine_demo
 ```
 
-The Windows archive uses `run.bat` for the wind demo and `run.bat marine` for the marine demo.
+The Windows archive is built with MSYS2 UCRT64. Use `run.bat` for the wind demo and `run.bat marine` for the marine demo.
 
 ## Use the library
 

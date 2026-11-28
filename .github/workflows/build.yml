@@ -109,20 +109,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up MSYS2 (MINGW64)
+      - name: Set up MSYS2 (UCRT64)
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-pkgconf
-            mingw-w64-x86_64-gtkmm-4.0
-            mingw-w64-x86_64-fontconfig
-            mingw-w64-x86_64-gdk-pixbuf2
-            mingw-w64-x86_64-glib2
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-gtkmm-4.0
+            mingw-w64-ucrt-x86_64-fontconfig
+            mingw-w64-ucrt-x86_64-gdk-pixbuf2
+            mingw-w64-ucrt-x86_64-glib2
             unzip
             p7zip
             git
@@ -162,7 +162,7 @@ jobs:
           copy_deps () {
             local bin="$1"
             [ -f "$bin" ] || return 0
-            ldd "$bin" | awk '{print $3}' | grep -E "^/mingw64/bin/.*\.dll$" | sort -u | while read -r d; do
+            ldd "$bin" | awk '{print $3}' | grep -E "^/ucrt64/bin/.*\.dll$" | sort -u | while read -r d; do
               [ -f "$d" ] && cp -f "$d" dist/
             done
           }
@@ -170,25 +170,25 @@ jobs:
           copy_deps build/marine_demo.exe
 
           # GLib spawn helpers (recommended on Windows)
-          cp -f /mingw64/bin/gspawn-win64-helper.exe dist/ || true
-          cp -f /mingw64/bin/gspawn-win64-helper-console.exe dist/ || true
+          cp -f /ucrt64/bin/gspawn-win64-helper.exe dist/ || true
+          cp -f /ucrt64/bin/gspawn-win64-helper-console.exe dist/ || true
 
           # Optional: ship gdbus.exe + deps (helps with some GIO/portal usage)
-          cp -f /mingw64/bin/gdbus.exe dist/ || true
-          copy_deps /mingw64/bin/gdbus.exe
+          cp -f /ucrt64/bin/gdbus.exe dist/ || true
+          copy_deps /ucrt64/bin/gdbus.exe
 
           # GLib schemas (GSettings)
           mkdir -p dist/share/glib-2.0/schemas
-          cp -r /mingw64/share/glib-2.0/schemas/* dist/share/glib-2.0/schemas/
-          /mingw64/bin/glib-compile-schemas dist/share/glib-2.0/schemas
+          cp -r /ucrt64/share/glib-2.0/schemas/* dist/share/glib-2.0/schemas/
+          /ucrt64/bin/glib-compile-schemas dist/share/glib-2.0/schemas
 
           # gdk-pixbuf loaders + cache (GTK uses this indirectly in many cases)
           mkdir -p dist/lib/gdk-pixbuf-2.0/2.10.0/loaders
-          cp -r /mingw64/lib/gdk-pixbuf-2.0/2.10.0/loaders/* dist/lib/gdk-pixbuf-2.0/2.10.0/loaders/
-          /mingw64/bin/gdk-pixbuf-query-loaders > dist/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache
+          cp -r /ucrt64/lib/gdk-pixbuf-2.0/2.10.0/loaders/* dist/lib/gdk-pixbuf-2.0/2.10.0/loaders/
+          /ucrt64/bin/gdk-pixbuf-query-loaders > dist/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache
 
           # Fontconfig config (portable-ish)
-          cp -r /mingw64/etc/fonts dist/etc/
+          cp -r /ucrt64/etc/fonts dist/etc/
 
           cat > dist/run.bat <<'EOF'
           @echo off
