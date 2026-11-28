@@ -30,6 +30,14 @@ void line(const Context& cr, Point from, Point to, double width,
   cr->stroke();
 }
 
+void arrow(const Context& cr, Point origin, double bearing, double length,
+           const Gdk::RGBA& accent) {
+  const auto tip = polar(origin, length, bearing);
+  line(cr, origin, tip, 3.5, accent);
+  line(cr, tip, polar(tip, 10, bearing + 150.0), 3.0, accent);
+  line(cr, tip, polar(tip, 10, bearing - 150.0), 3.0, accent);
+}
+
 void dot(const Context& cr, Point center, double radius, const Gdk::RGBA& rgba) {
   color(cr, rgba);
   cr->arc(center.x, center.y, radius, 0.0, 2.0 * std::numbers::pi);

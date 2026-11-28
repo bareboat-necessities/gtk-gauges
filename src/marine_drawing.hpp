@@ -23,6 +23,8 @@ Point polar(Point center, double radius, double degrees);
 void color(const Context& cr, const Gdk::RGBA& rgba, double opacity = 1.0);
 void line(const Context& cr, Point from, Point to, double width,
           const Gdk::RGBA& rgba, double opacity = 1.0);
+void arrow(const Context& cr, Point origin, double bearing, double length,
+           const Gdk::RGBA& accent);
 void dot(const Context& cr, Point center, double radius, const Gdk::RGBA& rgba);
 void rounded_rect(const Context& cr, double x, double y, double width, double height, double radius);
 void label(const Context& cr, const MarineTheme& theme, const std::string& text, Point at, double size,

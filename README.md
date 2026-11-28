@@ -20,7 +20,7 @@ The **wind demo** includes:
     * needle + hub
     * **colored arc zones** (value ranges)
     * **themeable** (colors, font family, geometry)
-* Wind, marine, and INS demos with live sample readings
+* Wind, marine, INS, and environmental showcases with sample readings
 
 ## Marine instruments
 
@@ -71,9 +71,10 @@ cmake --build build -j
 ./build/wind_demo
 ./build/marine_demo
 ./build/ins_demo
+./build/environment_demo
 ```
 
-The Windows archive is built with MSYS2 UCRT64. Use `run.bat` for the wind demo `run.bat marine` for the marine demo, and `run.bat ins` for the INS demo.
+The Windows archive is built with MSYS2 UCRT64. Use `run.bat`, `run.bat marine`, `run.bat ins`, or `run.bat environment` to select a showcase.
 
 ## Marine INS instruments
 
@@ -96,6 +97,33 @@ const auto received_at = std::chrono::steady_clock::now();
 horizon.set_attitude({.roll_deg = -2.0, .pitch_deg = 1.7, .heave_m = 0.12});
 heave.append_sample(received_at, 0.12);
 ```
+
+## Environmental instruments
+
+| Measurement | Units and display |
+| --- | --- |
+| Air temperature, air pressure, relative humidity | °C, hPa, and percent, with independent current readings and history charts. |
+| Wind speed, illuminance, solar radiation | History in knots, lux, and W/m², respectively. |
+| Depth | History in metres below the caller's depth reference. Increasing depth plots downward. |
+| Sea water temperature | Current temperature in °C, with an optional history chart. |
+| Tide elevation | Current elevation and history in metres. Provide signed levels relative to a consistent tidal datum. |
+| Current | Speed in knots and **set**, the direction water flows toward, clockwise from true or magnetic north. A current-speed history preset is available. |
+| Moon phase | Fraction of a lunation since new moon, from 0 inclusive to 1 exclusive. The disc uses a fixed orientation with waxing light on the right. |
+| Sunrise and sunset | Seconds since local midnight for a caller-selected civil date, with optional date label, polar day, or polar night. |
+
+`EnvironmentalGauge` and `EnvironmentalChart` take an `EnvironmentalMetric` preset. Each chart owns its history. The default environmental window is one hour and the tide window is 24 hours. Use `set_window()` and `set_sample_capacity()` to adjust retention. The preset charts use the same timestamp and gap rules as the INS charts. The host supplies measurements, moon phase, and solar events.
+
+```cpp
+#include <gtk_gauges.hpp>
+
+using gtk_gauges::EnvironmentalMetric;
+gtk_gauges::EnvironmentalGauge pressure(EnvironmentalMetric::pressure);
+gtk_gauges::EnvironmentalChart pressure_history(EnvironmentalMetric::pressure);
+pressure.set_reading(1016.4);
+pressure_history.append_sample(std::chrono::steady_clock::now(), 1016.4);
+```
+
+Use `TimeSeriesChart` directly for other signals. Its options set the title, units, precision, minimum axis span, scale, and the vertical axis direction.
 
 ## Use the library
 

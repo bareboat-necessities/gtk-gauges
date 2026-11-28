@@ -1,10 +1,7 @@
 #pragma once
 
-#include "marine_gauges.hpp"
+#include "time_series_chart.hpp"
 
-#include <chrono>
-#include <cstddef>
-#include <deque>
 #include <optional>
 
 namespace gtk_gauges {
@@ -51,34 +48,10 @@ private:
   double limit_ = 60.0;
 };
 
-class MotionChart final : public MarineGauge {
+class MotionChart final : public TimeSeriesChart {
 public:
   enum class Motion { heave, yaw, sway, surge };
-  using TimePoint = std::chrono::steady_clock::time_point;
-  using Seconds = std::chrono::duration<double>;
-
   explicit MotionChart(Motion motion);
-  // Strictly older timestamps are rejected. A matching timestamp replaces the
-  // last sample. An unavailable sample advances the clock and breaks the trace.
-  bool append_sample(TimePoint time, std::optional<double> value);
-  void set_window(Seconds duration);
-  // At least two samples. The oldest samples are dropped when the limit is hit.
-  void set_sample_capacity(std::size_t capacity);
-  void clear();
-
-private:
-  struct Sample {
-    TimePoint time;
-    std::optional<double> raw;
-    std::optional<double> plotted;
-  };
-
-  void trim();
-  void draw(const Context& cr) const override;
-  Motion motion_;
-  Seconds window_{20.0};
-  std::size_t capacity_ = 12000;
-  std::deque<Sample> samples_;
 };
 
 } // namespace gtk_gauges
