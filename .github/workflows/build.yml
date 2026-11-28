@@ -45,7 +45,7 @@ jobs:
           set -euo pipefail
           rm -rf dist
           mkdir -p dist
-          cp -f build/wind_demo build/marine_demo build/ins_demo dist/
+          cp -f build/wind_demo build/marine_demo build/ins_demo build/environment_demo dist/
           cmake --install build --prefix "$PWD/dist/sdk"
           cp -f README.md dist/ || true
           cp -f LICENSE dist/ || true
@@ -91,7 +91,7 @@ jobs:
           set -euo pipefail
           rm -rf dist
           mkdir -p dist
-          cp -f build/wind_demo build/marine_demo build/ins_demo dist/
+          cp -f build/wind_demo build/marine_demo build/ins_demo build/environment_demo dist/
           cmake --install build --prefix "$PWD/dist/sdk"
           cp -f README.md dist/ || true
           cp -f LICENSE dist/ || true
@@ -153,7 +153,7 @@ jobs:
           rm -rf dist gtk-gauges-${{ env.ARTIFACT_TAG }}-windows-x64.zip
           mkdir -p dist/share dist/lib dist/etc dist/var/cache dist/home
 
-          cp -f build/wind_demo.exe build/marine_demo.exe build/ins_demo.exe dist/
+          cp -f build/wind_demo.exe build/marine_demo.exe build/ins_demo.exe build/environment_demo.exe dist/
           cmake --install build --prefix "$PWD/dist/sdk"
           cp -f README.md dist/ || true
           cp -f LICENSE dist/ || true
@@ -169,6 +169,7 @@ jobs:
           copy_deps build/wind_demo.exe
           copy_deps build/marine_demo.exe
           copy_deps build/ins_demo.exe
+          copy_deps build/environment_demo.exe
 
           # GLib spawn helpers (recommended on Windows)
           cp -f /ucrt64/bin/gspawn-win64-helper.exe dist/ || true
@@ -218,6 +219,8 @@ jobs:
             "%DIR%marine_demo.exe"
           ) else if /I "%~1"=="ins" (
             "%DIR%ins_demo.exe"
+          ) else if /I "%~1"=="environment" (
+            "%DIR%environment_demo.exe"
           ) else (
             "%DIR%wind_demo.exe"
           )

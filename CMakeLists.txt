@@ -19,6 +19,8 @@ add_library(gtk_gauges STATIC
   src/engine_gauge.cpp
   src/ins_gauges.cpp
   src/motion_chart.cpp
+  src/time_series_chart.cpp
+  src/environment_gauges.cpp
 )
 add_library(gtk_gauges::gtk_gauges ALIAS gtk_gauges)
 set_target_properties(gtk_gauges PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -33,14 +35,15 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(gtk_gauges PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-option(GTK_GAUGES_BUILD_DEMOS "Build the wind, marine, and INS instrument demos" ON)
+option(GTK_GAUGES_BUILD_DEMOS "Build the instrument showcase apps" ON)
 if(GTK_GAUGES_BUILD_DEMOS)
   add_executable(wind_demo src/main.cpp)
   add_executable(marine_demo src/marine_demo.cpp)
 
   add_executable(ins_demo src/ins_demo.cpp)
+  add_executable(environment_demo src/environment_demo.cpp)
 
-  foreach(demo IN ITEMS wind_demo marine_demo ins_demo)
+  foreach(demo IN ITEMS wind_demo marine_demo ins_demo environment_demo)
     target_link_libraries(${demo} PRIVATE gtk_gauges::gtk_gauges)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
       target_compile_options(${demo} PRIVATE -Wall -Wextra -Wpedantic)
@@ -62,6 +65,8 @@ install(FILES
   src/wind_instrument.hpp
   src/marine_gauges.hpp
   src/ins_gauges.hpp
+  src/time_series_chart.hpp
+  src/environment_gauges.hpp
   DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/gtk-gauges"
 )
 install(EXPORT gtk_gaugesTargets NAMESPACE gtk_gauges:: DESTINATION "${gtk_gauges_cmake_dir}")

@@ -22,13 +22,6 @@ void face(const Context& cr, const MarineTheme& style, Point center, double radi
   dot(cr, center, radius, style.face);
 }
 
-void arrow(const Context& cr, Point origin, double bearing, double length,
-           const Gdk::RGBA& accent) {
-  const auto tip = polar(origin, length, bearing);
-  line(cr, origin, tip, 3.5, accent);
-  line(cr, tip, polar(tip, 10, bearing + 150.0), 3.0, accent);
-  line(cr, tip, polar(tip, 10, bearing - 150.0), 3.0, accent);
-}
 
 } // namespace
 
