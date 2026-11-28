@@ -1,0 +1,108 @@
+#include "marine_gauges.hpp"
+
+#include <chrono>
+#include <cmath>
+
+namespace {
+
+namespace gauges = gtk_gauges;
+
+class MarineDemo final : public Gtk::Window {
+public:
+  MarineDemo() {
+    set_title("Marine Instruments");
+    set_default_size(980, 800);
+    dashboard_.set_margin(12);
+    dashboard_.set_column_spacing(10);
+    dashboard_.set_row_spacing(10);
+    dashboard_.set_column_homogeneous(true);
+    dashboard_.set_row_homogeneous(true);
+    set_child(dashboard_);
+
+    auto css = Gtk::CssProvider::create();
+    css->load_from_data(R"(
+      .marine-demo { background-color: #0b1015; }
+      .marine-demo frame { background-color: #12171c; border: 1px solid #343e49; border-radius: 10px; }
+    )");
+    add_css_class("marine-demo");
+    Gtk::StyleContext::add_provider_for_display(get_display(), css, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+
+    add_gauge(compass_, 0, 0);
+    add_gauge(rudder_, 1, 0);
+    add_gauge(heel_, 2, 0);
+    add_gauge(tanks_, 0, 1);
+    add_gauge(clock_, 1, 1);
+    add_gauge(power_, 2, 1);
+    add_engine_gauge(rpm_, 0);
+    add_engine_gauge(oil_, 1);
+    add_engine_gauge(temperature_, 2);
+
+    tanks_.set_tanks({
+      {"Grey water", 32.0, Gdk::RGBA("#96a9bd")},
+      {"Black water", 14.0, Gdk::RGBA("#bd9ae9")},
+      {"Fresh water", 72.4, Gdk::RGBA("#38a9fa")},
+      {"Fuel", 58.3, Gdk::RGBA("#60ca86")},
+      {"Lube oil", 91.1, Gdk::RGBA("#ffb347")},
+    });
+
+    update();
+    Glib::signal_timeout().connect(sigc::mem_fun(*this, &MarineDemo::update), 100);
+  }
+
+private:
+  void add_gauge(Gtk::Widget& gauge, int column, int row) {
+    gauge.set_hexpand(true);
+    gauge.set_vexpand(true);
+    dashboard_.attach(gauge, column, row, 1, 1);
+  }
+
+  void add_engine_gauge(gauges::EngineGauge& gauge, int column) {
+    auto* frame = Gtk::make_managed<Gtk::Frame>();
+    frame->set_child(gauge);
+    add_gauge(*frame, column, 2);
+  }
+
+  bool update() {
+    using namespace std::chrono;
+    const double elapsed = duration<double>(steady_clock::now() - start_).count();
+    compass_.set_heading_deg(191.0 + 12.0 * std::sin(elapsed * 0.24));
+    rudder_.set_angle_deg(-12.0 + 17.0 * std::sin(elapsed * 0.70));
+    heel_.set_angle_deg(8.0 + 11.0 * std::sin(elapsed * 0.90));
+    rpm_.set_reading(2620.0 + 180.0 * std::sin(elapsed * 0.30));
+    oil_.set_reading(52.0 + 3.0 * std::sin(elapsed * 0.30));
+    temperature_.set_reading(82.0 + 1.5 * std::sin(elapsed * 0.12));
+
+    const auto local = Glib::DateTime::create_now_local();
+    clock_.set_time(hours{local.get_hour()} + minutes{local.get_minute()} + seconds{local.get_second()},
+                    local.format("%Y-%m-%d"));
+
+    const double solar = 489.0 + 24.0 * std::sin(elapsed * 0.15);
+    power_.set_feeds({.shore_w = std::nullopt,
+                      .solar_w = solar,
+                      .ac_load_w = 113.0,
+                      .dc_load_w = 180.0,
+                      .battery_percent = 88.6,
+                      .battery_w = 320.0 - solar,
+                      .inverter_w = 140.0});
+    return true;
+  }
+
+  Gtk::Grid dashboard_;
+  gauges::CompassGauge compass_;
+  gauges::RudderGauge rudder_;
+  gauges::HeelGauge heel_;
+  gauges::TankLevelsGauge tanks_;
+  gauges::ClockGauge clock_;
+  gauges::PowerFeedsGauge power_;
+  gauges::EngineGauge rpm_{gauges::EngineGauge::Instrument::rpm};
+  gauges::EngineGauge oil_{gauges::EngineGauge::Instrument::oil_pressure};
+  gauges::EngineGauge temperature_{gauges::EngineGauge::Instrument::temperature};
+  std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
+};
+
+} // namespace
+
+int main(int argc, char** argv) {
+  auto app = Gtk::Application::create("org.bareboatnecessities.GtkGauges.MarineDemo");
+  return app->make_window_and_run<MarineDemo>(argc, argv);
+}
