@@ -20,7 +20,7 @@ The **wind demo** includes:
     * needle + hub
     * **colored arc zones** (value ranges)
     * **themeable** (colors, font family, geometry)
-* Wind and marine demos with live sample readings
+* Wind, marine, and INS demos with live sample readings
 
 ## Marine instruments
 
@@ -70,9 +70,32 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ./build/wind_demo
 ./build/marine_demo
+./build/ins_demo
 ```
 
-The Windows archive is built with MSYS2 UCRT64. Use `run.bat` for the wind demo and `run.bat marine` for the marine demo.
+The Windows archive is built with MSYS2 UCRT64. Use `run.bat` for the wind demo `run.bat marine` for the marine demo, and `run.bat ins` for the INS demo.
+
+## Marine INS instruments
+
+| Widget | Inputs and behavior |
+| --- | --- |
+| `ArtificialHorizonGauge` | Roll in degrees (positive with starboard down), pitch in degrees (positive with bow up), and heave in metres (positive up). The heave indicator shows displacement on its own ±1 m scale and the numeric readout keeps the full value. |
+| `WaveDirectionGauge` | Bearing waves come **from**, clockwise from the bow. Bow is 0°, starboard is 90°, stern is 180°, and port is 270°. Confidence is optional and uses 0–100%. |
+| `RateOfTurnGauge` | Degrees per minute, positive toward starboard. The default needle range is ±60 °/min. Use `set_limit_deg_per_min()` to change it. |
+| `MotionChart` | Four presets for heave, yaw, sway, and surge. Heave, sway, and surge are displacements in metres, positive up, starboard, and forward respectively. Yaw is clockwise in degrees and unwrapped within each uninterrupted run. |
+
+Charts use caller-supplied `std::chrono::steady_clock::time_point` timestamps. The newest timestamp anchors the view. The default window is 20 seconds and each chart retains at most 12,000 samples. Use `set_window()` and `set_sample_capacity()` to adjust it. Append `std::nullopt` to mark a gap. A sample at the newest timestamp replaces that reading, and older inserts are rejected. Call `clear()` before starting a new stream or changing the yaw reference. Yaw unwrapping assumes successive valid samples are separated by less than 180° of rotation.
+
+```cpp
+#include <gtk_gauges.hpp>
+
+gtk_gauges::ArtificialHorizonGauge horizon;
+gtk_gauges::MotionChart heave(gtk_gauges::MotionChart::Motion::heave);
+
+const auto received_at = std::chrono::steady_clock::now();
+horizon.set_attitude({.roll_deg = -2.0, .pitch_deg = 1.7, .heave_m = 0.12});
+heave.append_sample(received_at, 0.12);
+```
 
 ## Use the library
 
