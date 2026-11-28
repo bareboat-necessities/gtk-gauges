@@ -191,6 +191,7 @@ void RateOfTurnGauge::draw(const Context& cr) const {
   label(cr, s, "PORT", {16, 56}, 12, s.red, Align::left, true);
   label(cr, s, "STBD", {304, 56}, 12, s.green, Align::right, true);
 
+  cr->begin_new_path();
   cr->arc(hub.x, hub.y, 112, std::numbers::pi, turn);
   cr->close_path();
   color(cr, s.face);
