@@ -45,7 +45,8 @@ jobs:
           set -euo pipefail
           rm -rf dist
           mkdir -p dist
-          cp -f build/wind_demo dist/
+          cp -f build/wind_demo build/marine_demo dist/
+          cmake --install build --prefix "$PWD/dist/sdk"
           cp -f README.md dist/ || true
           cp -f LICENSE dist/ || true
           tar -czf gtk-gauges-${{ env.ARTIFACT_TAG }}-linux-amd64.tar.gz -C dist .
@@ -90,7 +91,8 @@ jobs:
           set -euo pipefail
           rm -rf dist
           mkdir -p dist
-          cp -f build/wind_demo dist/
+          cp -f build/wind_demo build/marine_demo dist/
+          cmake --install build --prefix "$PWD/dist/sdk"
           cp -f README.md dist/ || true
           cp -f LICENSE dist/ || true
           tar -czf gtk-gauges-${{ env.ARTIFACT_TAG }}-linux-arm64.tar.gz -C dist .
@@ -151,7 +153,8 @@ jobs:
           rm -rf dist gtk-gauges-${{ env.ARTIFACT_TAG }}-windows-x64.zip
           mkdir -p dist/share dist/lib dist/etc dist/var/cache dist/home
 
-          cp -f build/wind_demo.exe dist/wind_demo.exe
+          cp -f build/wind_demo.exe build/marine_demo.exe dist/
+          cmake --install build --prefix "$PWD/dist/sdk"
           cp -f README.md dist/ || true
           cp -f LICENSE dist/ || true
 
@@ -164,6 +167,7 @@ jobs:
             done
           }
           copy_deps build/wind_demo.exe
+          copy_deps build/marine_demo.exe
 
           # GLib spawn helpers (recommended on Windows)
           cp -f /mingw64/bin/gspawn-win64-helper.exe dist/ || true
@@ -209,7 +213,11 @@ jobs:
           set "GDK_PIXBUF_MODULEDIR=%DIR%lib\gdk-pixbuf-2.0\2.10.0\loaders"
           set "PANGOCAIRO_BACKEND=fc"
 
-          "%DIR%wind_demo.exe"
+          if /I "%~1"=="marine" (
+            "%DIR%marine_demo.exe"
+          ) else (
+            "%DIR%wind_demo.exe"
+          )
           endlocal
           EOF
 

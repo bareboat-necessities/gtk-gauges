@@ -53,6 +53,11 @@ public:
 
     // Typography
     std::string font_family = "Sans";
+
+    double title_radius_frac = -0.18;
+    double needle_radius_frac = 0.72;
+    double hub_radius_frac = 0.10;
+    bool show_unclamped_readout = false;
   };
 
   struct Theme {
@@ -66,6 +71,9 @@ public:
   // Model
   void set_range(double min_v, double max_v);
   void set_value(double v);
+  void clear_value();
+  bool has_value() const { return has_value_; }
+  // Needle position in gauge units. Check has_value() after a reading is cleared.
   double value() const { return value_; }
 
   void set_title(std::string t);
@@ -111,4 +119,8 @@ protected:
   std::vector<Zone> zones_;
 
   Style style_;
+
+private:
+  double raw_value_ = 0.0;
+  bool has_value_ = true;
 };

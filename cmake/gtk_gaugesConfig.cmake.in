@@ -1,0 +1,7 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(PkgConfig)
+pkg_check_modules(GTK_GAUGES_GTKMM REQUIRED IMPORTED_TARGET gtkmm-4.0)
+
+include("${CMAKE_CURRENT_LIST_DIR}/gtk_gaugesTargets.cmake")

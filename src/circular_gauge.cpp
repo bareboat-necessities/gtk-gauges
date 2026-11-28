@@ -19,12 +19,20 @@ CircularGauge::CircularGauge() {
 void CircularGauge::set_range(double min_v, double max_v) {
   min_v_ = min_v;
   max_v_ = std::max(min_v + 1e-9, max_v);
-  value_ = std::clamp(value_, min_v_, max_v_);
+  value_ = std::clamp(style_.show_unclamped_readout ? raw_value_ : value_, min_v_, max_v_);
   queue_draw();
 }
 
 void CircularGauge::set_value(double v) {
+  raw_value_ = v;
   value_ = std::clamp(v, min_v_, max_v_);
+  has_value_ = true;
+  queue_draw();
+}
+
+void CircularGauge::clear_value() {
+  if (!has_value_) return;
+  has_value_ = false;
   queue_draw();
 }
 
@@ -206,13 +214,8 @@ void CircularGauge::on_draw_gauge(const Cairo::RefPtr<Cairo::Context>& cr, int w
     const double major_value = min_v_ + t * (max_v_ - min_v_);
     const std::string label = format_major_label(i, major_value);
 
-    const double lr = r * style_.label_radius_frac;
-    const double lx = cx + std::cos(ang) * lr;
-    const double ly = cy + std::sin(ang) * lr;
-
-    cr->set_font_size(std::max(10.0, r * 0.085));
-    Cairo::TextExtents te;
     if (!label.empty()) {
+      set_source_rgba(cr, style_.text);
       const double lr = r * style_.label_radius_frac;
       const double lx = cx + std::cos(ang) * lr;
       const double ly = cy + std::sin(ang) * lr;
@@ -239,7 +242,7 @@ void CircularGauge::on_draw_gauge(const Cairo::RefPtr<Cairo::Context>& cr, int w
     if (!title_.empty()) {
       Cairo::TextExtents te;
       cr->get_text_extents(title_, te);
-      cr->move_to(cx - (te.width * 0.5 + te.x_bearing), cy - r * 0.18);
+      cr->move_to(cx - (te.width * 0.5 + te.x_bearing), cy + r * style_.title_radius_frac);
       cr->show_text(title_);
     }
 
@@ -261,7 +264,8 @@ void CircularGauge::on_draw_gauge(const Cairo::RefPtr<Cairo::Context>& cr, int w
     cr->set_font_size(std::max(14.0, r * 0.17));
     set_source_rgba(cr, style_.text);
 
-    const std::string vtxt = format_value_readout(value_);
+    const double reading = style_.show_unclamped_readout ? raw_value_ : value_;
+    const std::string vtxt = has_value_ ? format_value_readout(reading) : "—";
     Cairo::TextExtents te;
     cr->get_text_extents(vtxt, te);
 
@@ -273,10 +277,10 @@ void CircularGauge::on_draw_gauge(const Cairo::RefPtr<Cairo::Context>& cr, int w
   }
 
   // Needle + hub
-  {
+  if (has_value_) {
     const double ang = value_to_angle_rad(value_);
-    const double needle_r = r * 0.72;
-    const double hub_r    = r * 0.10;
+    const double needle_r = r * style_.needle_radius_frac;
+    const double hub_r    = r * style_.hub_radius_frac;
 
     const double nx = cx + std::cos(ang) * needle_r;
     const double ny = cy + std::sin(ang) * needle_r;
