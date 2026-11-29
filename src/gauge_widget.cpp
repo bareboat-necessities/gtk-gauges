@@ -8,6 +8,7 @@ namespace gtk_gauges {
 GaugeWidget::GaugeWidget(int preferred_width, int preferred_height) {
   set_content_width(preferred_width);
   set_content_height(preferred_height);
+  property_scale_factor().signal_changed().connect(sigc::mem_fun(*this, &GaugeWidget::invalidate_static));
 }
 
 void GaugeWidget::set_accessible_name(const std::string& name) {
@@ -115,7 +116,13 @@ void GaugeWidget::track_freshness(Time timestamp) const {
 
 void GaugeWidget::set_content_deadline(Time deadline) const { content_deadline_ = deadline; }
 
-void GaugeWidget::set_cache_deadline(std::optional<Time> deadline) { cache_deadline_ = deadline; }
+void GaugeWidget::defer_cache_settlement(Duration quiet_period) {
+  cache_deadline_ = add_delay(ReadingClock::now(), quiet_period);
+}
+
+bool GaugeWidget::cache_settling() const {
+  return cache_deadline_ && ReadingClock::now() < *cache_deadline_;
+}
 
 void GaugeWidget::schedule(Time now, bool during_render) {
   std::optional<Time> deadline;
@@ -158,6 +165,7 @@ bool GaugeWidget::static_matches(int width, int height) const {
 
 Cairo::RefPtr<Cairo::Context> GaugeWidget::build_static(int width, int height) {
   static_.reset();
+  cache_deadline_.reset();
   const int scale = get_scale_factor();
   constexpr int max_pixels = 1048576; // At most 4 MiB per cached widget.
   if (width <= 0 || height <= 0 || scale <= 0 || scale > 8 ||

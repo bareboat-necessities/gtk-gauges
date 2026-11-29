@@ -307,11 +307,13 @@ void CircularGauge::on_draw_gauge(const Context& cr, int width, int height) {
   const bool resizing = last_side_ != 0 && last_side_ != side;
   last_side_ = side;
   const double scale = static_surface() ? static_cast<double>(side) / static_width() : 1.0;
-  const bool reuse_during_resize = resizing && static_at_device_scale() &&
+  const bool scalable_face = !static_matches(side, side) && static_at_device_scale() &&
       scale >= 0.84 && scale <= 1.16 && cached_style_ == style_;
-  if (reuse_during_resize) {
+  if (scalable_face && resizing) defer_cache_settlement(std::chrono::milliseconds(90));
+  if (scalable_face && cache_settling()) {
     paint_static(cr, cx - side * 0.5, cy - side * 0.5, scale);
   } else {
+    if (static_matches(side, side) && cached_style_ == style_) cancel_cache_settlement();
     if (!static_matches(side, side) || cached_style_ != style_) {
       if (const auto face = build_static(side, side)) {
         draw_face(face, side * 0.5, side * 0.5, r);

@@ -49,7 +49,9 @@ protected:
     GaugeWidget& widget_;
   };
   void set_content_deadline(ReadingClock::time_point deadline) const;
-  void set_cache_deadline(std::optional<ReadingClock::time_point> deadline);
+  void defer_cache_settlement(ReadingClock::duration quiet_period);
+  bool cache_settling() const;
+  void cancel_cache_settlement() { cache_deadline_.reset(); }
   ReadingClock::time_point render_time() const { return render_time_; }
   void invalidate_static();
   const Cairo::RefPtr<Cairo::ImageSurface>& static_surface() const { return static_; }
