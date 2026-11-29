@@ -402,7 +402,10 @@ void TimeSeriesChart::draw(const Context& cr) const {
     label(cr, s, "NOW", {std::clamp(now_x, left + 10, right - 10), 168}, 9, s.text);
     label(cr, s, local ? local_label(now, horizon, dates) : "+" + relative_label(horizon),
           {right, 178}, 10, s.muted, Align::right);
-    const auto legend = active ? "MEASURED / FORECAST (DASHED)" : forecast_ ? "FORECAST EXPIRED / NOT YET VALID" : "NO FORECAST";
+    const char* legend = "NO FORECAST";
+    if (active) legend = "MEASURED / FORECAST (DASHED)";
+    else if (forecast_ && now < forecast_->generated) legend = "FORECAST NOT YET VALID";
+    else if (forecast_ && !forecast_->samples.empty()) legend = "FORECAST EXPIRED";
     label(cr, s, reference_.empty() ? legend : reference_ + " · " + legend,
           {std::midpoint(left, right), 192}, 9, s.muted, Align::center, false, right - left);
   } else {

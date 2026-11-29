@@ -36,6 +36,7 @@ protected:
   void set_palette(const GaugeTheme& theme) { palette_ = theme; invalidate_static(); }
   void begin_render();
   void invalidate_static();
+  void discard_static() { static_.reset(); }
   const Cairo::RefPtr<Cairo::ImageSurface>& static_surface() const { return static_; }
   Cairo::RefPtr<Cairo::Context> build_static(int width, int height);
   bool static_matches(int width, int height) const;

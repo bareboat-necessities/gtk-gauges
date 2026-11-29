@@ -138,6 +138,8 @@ private:
   Reading<double> reading_;
   Style cached_style_;
   bool legacy_style_access_ = false;
+  int last_width_ = 0;
+  int last_height_ = 0;
 };
 
 } // namespace gtk_gauges

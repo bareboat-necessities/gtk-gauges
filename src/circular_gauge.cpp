@@ -177,7 +177,8 @@ void CircularGauge::draw_zone_arc(const Cairo::RefPtr<Cairo::Context>& cr,
   if (v0 >= v1 || style_.zone_width_mul == 0) return;
   const double a0 = value_to_angle_rad(v0);
   const double a1 = value_to_angle_rad(v1);
-  if (!std::isfinite(a0) || !std::isfinite(a1) || std::abs(a1 - a0) > 2 * std::numbers::pi + 1e-12) return;
+  if (!std::isfinite(a0) || !std::isfinite(a1) || std::abs(a0) > 64 || std::abs(a1) > 64 ||
+      std::abs(a1 - a0) > 2 * std::numbers::pi + 1e-12) return;
 
   const double rad = (r - ring_w * 0.5) * style_.zone_radius_mul;
   const double w   = ring_w * style_.zone_width_mul;
@@ -302,8 +303,14 @@ void CircularGauge::on_draw_gauge(const Context& cr, int width, int height) {
   const double cx = width * 0.5;
   const double cy = height * 0.5;
   const double r = std::min(width, height) * 0.475;
+  // A size that changes every frame during an interactive resize gets painted directly.
+  const bool resizing = last_width_ > 0 && (last_width_ != width || last_height_ != height);
+  last_width_ = width;
+  last_height_ = height;
+  if (resizing) discard_static();
   if (!static_matches(width, height) || cached_style_ != style_) {
-    if (const auto face = build_static(width, height)) {
+    const auto face = resizing ? Cairo::RefPtr<Cairo::Context>{} : build_static(width, height);
+    if (face) {
       draw_face(face, width, height, cx, cy, r);
       cached_style_ = style_;
     } else {

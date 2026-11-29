@@ -74,21 +74,22 @@ void TankLevelsGauge::draw(const Context& cr) const {
   }
 
   const auto columns = std::min<std::size_t>(tanks_.size(), 4);
-  const auto rows = (tanks_.size() + columns - 1) / columns;
+  const auto rows = tanks_.size() / columns + (tanks_.size() % columns != 0);
   const double cell_width = 288.0 / columns;
   const double bar_width = std::min(55.0, cell_width - 12.0);
   const double row_height = (design_height() - 48.0) / rows;
-  const double bar_height = std::max(0.0, row_height - 38.0);
+  const double row_scale = std::min(1.0, row_height / 60.0);
+  const double bar_height = row_height - 38.0 * row_scale;
 
   for (std::size_t i = 0; i < tanks_.size(); ++i) {
     const auto& tank = tanks_[i];
     const auto status = quality(tank.percent);
     const double x = 16.0 + (i % columns + 0.5) * cell_width;
     const double y = 49.0 + (i / columns) * row_height;
-    label(cr, style, tank.name, {x, y + 5.0}, 12.5, style.text,
+    label(cr, style, tank.name, {x, y + 5.0 * row_scale}, 12.5 * row_scale, style.text,
           Align::center, false, cell_width - 6.0);
 
-    const double top = y + 15.0;
+    const double top = y + 15.0 * row_scale;
     const double left = x - bar_width / 2.0;
     rounded_rect(cr, left, top, bar_width, bar_height, 7.0);
     color(cr, style.face);
@@ -108,7 +109,7 @@ void TankLevelsGauge::draw(const Context& cr) const {
     cr->stroke();
 
     const auto level = reading_text(tank.percent, status, 1, "%");
-    label(cr, style, level, {x, top + bar_height + 10.0}, 13,
+    label(cr, style, level, {x, top + bar_height + 10.0 * row_scale}, 13 * row_scale,
           status == DataQuality::valid ? style.muted : quality_color(style, status),
           Align::center, false, cell_width - 6.0);
   }

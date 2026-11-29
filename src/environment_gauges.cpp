@@ -45,8 +45,8 @@ bool valid_reading(Metric metric, double value) {
     case Metric::air_temperature:
     case Metric::sea_temperature: return value >= -273.15;
     case Metric::tide_elevation:
-    case Metric::current_direction:
-    case Metric::depth: return true;
+    case Metric::current_direction: return true;
+    case Metric::depth: return value >= 0;
     case Metric::pressure: return value > 0;
     case Metric::humidity: return value >= 0 && value <= 100;
     case Metric::wind_speed:
