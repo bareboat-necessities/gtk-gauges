@@ -165,10 +165,11 @@ private:
     std::vector<Sample> samples;
     std::vector<ForecastEvent> events;
     detail::TraceIndex index;
-    bool has_predictions = false;
+    bool has_content = false;
   };
 
   std::optional<double> plot_value(const Sample& sample) const;
+  std::optional<double> trace_value(const Sample& sample) const;
   void rebuild_history_index();
   void build_forecast_index(Forecast& forecast);
   bool accepts_domain(Domain domain) const;

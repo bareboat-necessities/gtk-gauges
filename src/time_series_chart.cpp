@@ -94,8 +94,11 @@ std::optional<double> TimeSeriesChart::prepare_value(std::optional<double> value
 std::optional<double> TimeSeriesChart::display_value(std::optional<double> value) const { return value; }
 
 std::optional<double> TimeSeriesChart::plot_value(const Sample& sample) const {
-  if (!sample.plotted) return std::nullopt;
-  const auto value = drawing::finite(display_value(sample.plotted));
+  return sample.plotted ? drawing::finite(display_value(sample.plotted)) : std::nullopt;
+}
+
+std::optional<double> TimeSeriesChart::trace_value(const Sample& sample) const {
+  const auto value = plot_value(sample);
   if (value && options_.scale == Scale::bearing_degrees && (*value < 0 || *value >= 360.0))
     return normalize_bearing(*value);
   return value;
@@ -109,11 +112,11 @@ void TimeSeriesChart::rebuild_history_index() {
 
 void TimeSeriesChart::build_forecast_index(Forecast& forecast) {
   forecast.index.clear();
-  forecast.has_predictions = false;
+  forecast.has_content = !forecast.events.empty();
   for (std::size_t i = 0; i < forecast.samples.size(); ++i) {
     const auto value = plot_value(forecast.samples[i]);
     forecast.index.append(i, value);
-    forecast.has_predictions |= value.has_value();
+    forecast.has_content |= value.has_value();
   }
 }
 
@@ -621,7 +624,7 @@ const TimeSeriesChart::Forecast* TimeSeriesChart::forecast_at(TimePoint now) con
 }
 
 bool TimeSeriesChart::forecast_active(const Forecast* forecast, TimePoint now) const {
-  return forecast && forecast->has_predictions && now >= forecast->available &&
+  return forecast && forecast->has_content && now >= forecast->available &&
       (!forecast->expires || now < *forecast->expires) && now <= forecast->samples.back().time;
 }
 
@@ -696,8 +699,8 @@ void TimeSeriesChart::plan_clock_redraw(TimePoint now, View view, const Sample* 
 TimePoint TimeSeriesChart::shift_time(TimePoint time, long double seconds) const { return shifted(time, seconds); }
 
 std::optional<double> TimeSeriesChart::interpolate(const Sample& a, const Sample& b, double fraction) const {
-  const auto first = plot_value(a);
-  const auto last = plot_value(b);
+  const auto first = trace_value(a);
+  const auto last = trace_value(b);
   if (!first || !last) return std::nullopt;
   if (options_.scale == Scale::bearing_degrees && std::abs(*last - *first) > 180.0)
     return normalize_bearing(*first + *normalize_relative(*last - *first) * fraction);
@@ -727,7 +730,7 @@ std::optional<TimeSeriesChart::Inspection> TimeSeriesChart::inspect(TimePoint ti
       if (next == samples_.begin() || !plot_value(*next) || !plot_value(*std::prev(next))) return std::nullopt;
       if (elapsed(time, std::prev(next)->time) <= elapsed(next->time, time)) --next;
     }
-    const auto value = plot_value(*next);
+    const auto value = trace_value(*next);
     if (!value) return std::nullopt;
     return Inspection{timestamp(next->time), *value, false, false, next->quality, next->received};
   }
@@ -739,7 +742,7 @@ std::optional<TimeSeriesChart::Inspection> TimeSeriesChart::inspect(TimePoint ti
   const bool interpolated = next->time != time;
   if (interpolated && next == issue->samples.begin()) return std::nullopt;
   const auto value = interpolated ? interpolate(*std::prev(next), *next,
-      elapsed(time, std::prev(next)->time) / elapsed(next->time, std::prev(next)->time)) : plot_value(*next);
+      elapsed(time, std::prev(next)->time) / elapsed(next->time, std::prev(next)->time)) : trace_value(*next);
   if (!value) return std::nullopt;
   return Inspection{timestamp(time), *value, true, interpolated, DataQuality::estimated, {},
                     timestamp(issue->generated), timestamp(issue->available)};
@@ -789,7 +792,7 @@ void TimeSeriesChart::draw(const Context& cr) const {
   const auto history_begin = std::partition_point(samples_.begin(), history_end,
       [&](const Sample& sample) { return elapsed(sample.time, now) < view.first; });
   const auto* latest = history_begin != history_end ? &*std::prev(history_end) : nullptr;
-  const auto latest_value = latest ? plot_value(*latest) : std::nullopt;
+  const auto latest_value = latest ? trace_value(*latest) : std::nullopt;
   auto status = latest ? latest->quality : DataQuality::unavailable;
   if (latest && clock_mode_ == ClockMode::live && following_clock())
     status = quality(Reading<double>{latest->raw, latest->received, latest->quality});
@@ -820,6 +823,12 @@ void TimeSeriesChart::draw(const Context& cr) const {
 
   auto forecast_begin = std::vector<Sample>::const_iterator{};
   auto forecast_end = std::vector<Sample>::const_iterator{};
+  auto events_begin = std::vector<ForecastEvent>::const_iterator{};
+  auto events_end = std::vector<ForecastEvent>::const_iterator{};
+  const auto event_time = [](const ForecastEvent& event) { return TimePoint(event.valid_at.time_since_epoch()); };
+  const auto event_value = [&](const ForecastEvent& event) {
+    return trace_value(make_sample(event_time(event), event.value, nullptr));
+  };
   std::optional<detail::TracePoint> forecast_entry, forecast_exit;
   double low = 0.0, high = 0.0;
   bool has_points = false;
@@ -863,6 +872,12 @@ void TimeSeriesChart::draw(const Context& cr) const {
     if (forecast_end != forecast->samples.begin() && forecast_end != forecast->samples.end())
       forecast_exit = clip_segment(*std::prev(forecast_end), *forecast_end, view.last, right);
     fit(forecast->samples, forecast->index, forecast_begin, forecast_end);
+    events_begin = std::partition_point(forecast->events.begin(), forecast->events.end(),
+        [&](const ForecastEvent& event) { return elapsed(event_time(event), now) < leading; });
+    events_end = std::partition_point(events_begin, forecast->events.end(),
+        [&](const ForecastEvent& event) { return elapsed(event_time(event), now) <= view.last; });
+    if (!has_points)
+      for (auto event = events_begin; event != events_end; ++event) include(event_value(*event));
   }
 
   if (bearings) {
@@ -908,7 +923,7 @@ void TimeSeriesChart::draw(const Context& cr) const {
     const char* legend = "NO FORECAST";
     if (active) legend = "MEASURED / FORECAST (DASHED)";
     else if (!forecast && next_activation(now) != activations_.end()) legend = "FORECAST NOT YET VALID";
-    else if (forecast && forecast->has_predictions) legend = "FORECAST EXPIRED";
+    else if (forecast && forecast->has_content) legend = "FORECAST EXPIRED";
     label(cr, s, reference_.empty() ? legend : reference_ + " · " + legend,
           {std::midpoint(left, right), 192}, 9, s.muted, Align::center, false, right - left);
   } else {
@@ -950,13 +965,13 @@ void TimeSeriesChart::draw(const Context& cr) const {
     detail::decimate_trace(pixel_scale, bearings, [&](const auto& consume, const auto& fits_bearing_run) {
       const auto project = [&](std::size_t i) {
         const auto& sample = samples[i];
-        const auto value = plot_value(sample);
+        const auto value = trace_value(sample);
         consume(value ? std::optional{detail::TracePoint{to_x(sample.time), *value}} : std::nullopt);
       };
       index.visit_decimated(static_cast<std::size_t>(begin - samples.begin()),
           static_cast<std::size_t>(end - samples.begin()),
           [&](std::size_t first, std::size_t last, double low, double high) {
-            if (bearings && high - low > 180.0) return false;
+            if (bearings && (low < 0 || high >= 360.0 || high - low > 180.0)) return false;
             const auto first_x = to_x(samples[first].time);
             return std::floor(first_x * pixel_scale) == std::floor(to_x(samples[last].time) * pixel_scale) &&
                 (!bearings || fits_bearing_run(first_x, low, high));
@@ -994,16 +1009,10 @@ void TimeSeriesChart::draw(const Context& cr) const {
     cairo_set_dash(cr->cobj(), nullptr, 0, 0);
     double last_peak = now_x - 52;
     double last_trough = now_x - 52;
-    const auto events = std::lower_bound(forecast->events.begin(), forecast->events.end(), now,
-        [&](const ForecastEvent& event, TimePoint time) {
-          return elapsed(TimePoint(event.valid_at.time_since_epoch()), time) < std::max(0.0L, view.first);
-        });
-    for (auto event = events; event != forecast->events.end(); ++event) {
-      const TimePoint time(event->valid_at.time_since_epoch());
-      if (elapsed(time, now) > view.last) break;
-      const auto value = plot_value(make_sample(time, event->value, nullptr));
+    for (auto event = events_begin; event != events_end; ++event) {
+      const auto value = event_value(*event);
       if (!value) continue;
-      const double x = to_x(time), y = to_y(*value);
+      const double x = to_x(event_time(*event)), y = to_y(*value);
       dot(cr, {x, y}, 2.7, s.amber);
       const bool peak = event->kind == EventKind::high_tide || event->kind == EventKind::current_maximum;
       double& last_label = peak ? last_peak : last_trough;

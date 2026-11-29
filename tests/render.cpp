@@ -376,6 +376,21 @@ void forecast_issue_history() {
   check_at(t + 1h, 11, t, t + 1h);
   check_at(t + 2h, 22, t, t + 2h);
   check_at(t + 1h, 11, t, t + 1h);
+
+  GaugeTheme event_theme;
+  event_theme.amber = Gdk::RGBA("#d40bd4");
+  chart.apply_theme(event_theme);
+  CHECK(chart.set_predictions({t + 3h, t + 10h}, {{target, std::nullopt}},
+      {{target, 1, Chart::EventKind::high_tide}}));
+  CHECK(chart.seek(t + 3h) && chart.has_active_forecast());
+  CHECK(!chart.inspect_at(target));
+  const Snapshot event_only(chart, 420, 200);
+  bool event_visible = false;
+  for (int y = 44; y < 160; ++y)
+    for (int x = 65; x < 398; ++x) event_visible |= event_only.pixel(x, y) == 0xffd40bd4;
+  CHECK(event_visible);
+  CHECK(chart.set_predictions({t + 3h, t + 10h}, {{target, std::nullopt}}));
+  CHECK(!chart.has_active_forecast());
 }
 
 void batch_history_and_quality() {
