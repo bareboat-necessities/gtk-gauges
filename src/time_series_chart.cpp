@@ -139,16 +139,19 @@ TimeSeriesChart::Sample TimeSeriesChart::make_sample(
   auto plotted = value;
   if (status == DataQuality::unavailable || status == DataQuality::invalid || status == DataQuality::stale)
     plotted.reset();
-  if (options_.scale == Scale::continuous_degrees && plotted) {
-    plotted = normalize_relative(*plotted);
-    if (anchor && anchor->plotted && anchor->raw) {
-      const auto previous = normalize_relative(*anchor->raw);
-      plotted = *anchor->plotted + *normalize_relative(*plotted - *previous);
-    }
-  } else if (options_.scale == Scale::bearing_degrees && plotted) {
-    plotted = normalize_bearing(*plotted);
+  Sample sample{time, value, plotted, {}, status};
+  if (options_.scale == Scale::continuous_degrees) unwrap(sample, anchor);
+  if (options_.scale == Scale::bearing_degrees && plotted) sample.plotted = normalize_bearing(*plotted);
+  return sample;
+}
+
+void TimeSeriesChart::unwrap(Sample& sample, const Sample* anchor) const {
+  if (!sample.plotted) return;
+  sample.plotted = normalize_relative(*sample.raw);
+  if (anchor && anchor->plotted) {
+    const auto previous = normalize_relative(*anchor->raw);
+    sample.plotted = *anchor->plotted + *normalize_relative(*sample.plotted - *previous);
   }
-  return {time, value, plotted, {}, status};
 }
 
 bool TimeSeriesChart::append_sample(TimePoint time, std::optional<double> value) {
@@ -168,24 +171,8 @@ bool TimeSeriesChart::append(Domain domain, TimePoint time, Reading<double> read
   if (!samples_.empty() && time < samples_.back().time) {
     if (domain != Domain::absolute || elapsed(samples_.back().time, time) > retention_.value_or(window_).count() ||
         (samples_.size() == capacity_ && time < samples_.front().time)) return false;
-    const auto position = std::lower_bound(samples_.begin(), samples_.end(), time,
-        [](const Sample& sample, TimePoint instant) { return sample.time < instant; });
-    const auto* anchor = position == samples_.begin()
-        ? (retention_anchor_ && retention_anchor_->time < time ? &*retention_anchor_ : nullptr)
-        : &*std::prev(position);
-    auto sample = make_sample(time, reading.value, anchor, reading.quality);
-    sample.received = reading.timestamp;
-    auto inserted = position;
-    if (position->time == time) *position = sample;
-    else inserted = samples_.insert(position, sample);
-    if (options_.scale == Scale::continuous_degrees) {
-      for (auto next = std::next(inserted); next != samples_.end() && next->plotted; ++next)
-        next->plotted = make_sample(next->time, next->raw, &*std::prev(next), next->quality).plotted;
-    }
-    rebuild_history_index();
-    trim();
-    data_changed();
-    return true;
+    const Observation observation{WallTime(time.time_since_epoch()), reading};
+    return append_observations(std::span(&observation, 1));
   }
   const bool replace = !samples_.empty() && time == samples_.back().time;
   const auto preceding = samples_.size() - static_cast<std::size_t>(replace);
@@ -212,6 +199,75 @@ bool TimeSeriesChart::append(Domain domain, TimePoint time, Reading<double> read
   }
   domain_ = domain;
   trim();
+  data_changed();
+  return true;
+}
+
+bool TimeSeriesChart::append_observations(std::span<const Observation> observations) {
+  if (!accepts_domain(Domain::absolute)) return false;
+  if (observations.empty()) return true;
+  const auto earlier = [](const Observation& a, const Observation& b) { return a.time < b.time; };
+  std::vector<Observation> sorted;
+  if (!std::is_sorted(observations.begin(), observations.end(), earlier)) {
+    sorted.assign(observations.begin(), observations.end());
+    std::stable_sort(sorted.begin(), sorted.end(), earlier);
+    observations = sorted;
+  }
+
+  const auto instant = [](const Observation& entry) { return TimePoint(entry.time.time_since_epoch()); };
+  // An evicted yaw sample fixes the number of turns at the retention boundary.
+  // Data predating that anchor cannot be merged without the evicted history.
+  if (retention_anchor_) {
+    const auto first = std::upper_bound(observations.begin(), observations.end(), retention_anchor_->time,
+        [&](TimePoint time, const Observation& entry) { return time < instant(entry); });
+    observations = observations.subspan(static_cast<std::size_t>(first - observations.begin()));
+    if (observations.empty()) return true;
+  }
+
+  const auto reference = samples_.empty() ? instant(observations.back())
+      : std::max(samples_.back().time, instant(observations.back()));
+  const auto retention = retention_.value_or(window_).count();
+  const bool continuous = options_.scale == Scale::continuous_degrees;
+  auto anchor = retention_anchor_;
+  std::deque<Sample> merged;
+  auto old = samples_.begin();
+  auto input = observations.begin();
+  bool changed = false;
+  while (old != samples_.end() || input != observations.end()) {
+    Sample sample;
+    if (old != samples_.end() && (input == observations.end() || old->time < instant(*input))) {
+      sample = *old++;
+      if (continuous && changed) unwrap(sample, merged.empty() ? (anchor ? &*anchor : nullptr) : &merged.back());
+    } else {
+      const auto time = instant(*input);
+      while (std::next(input) != observations.end() && instant(*std::next(input)) == time) ++input;
+      if (old != samples_.end() && old->time == time) ++old;
+      const auto& reading = (input++)->reading;
+      if (!continuous && elapsed(reference, time) > retention) continue;
+      sample = make_sample(time, reading.value, merged.empty() ? (anchor ? &*anchor : nullptr) : &merged.back(),
+                           reading.quality);
+      sample.received = reading.timestamp;
+      changed = true;
+    }
+    if (elapsed(reference, sample.time) > retention) {
+      if (continuous) anchor = sample;
+      continue;
+    }
+    merged.push_back(sample);
+    if (merged.size() > capacity_) {
+      if (continuous) anchor = merged.front();
+      merged.pop_front();
+    }
+  }
+
+  // Stage the index separately so rejected data or projection/allocation errors
+  // cannot leave a partially rebuilt live chart.
+  detail::TraceIndex index;
+  for (std::size_t i = 0; i < merged.size(); ++i) index.append(i, plot_value(merged[i]));
+  samples_.swap(merged);
+  history_index_.swap(index);
+  retention_anchor_ = anchor;
+  domain_ = Domain::absolute;
   data_changed();
   return true;
 }
@@ -807,7 +863,7 @@ void TimeSeriesChart::draw(const Context& cr) const {
       if (run == 1) dot(cr, {last.x, to_y(last.value)}, 2.1, ink);
       run = 0;
     };
-    detail::decimate_trace(pixel_scale, bearings, [&](const auto& consume) {
+    detail::decimate_trace(pixel_scale, bearings, [&](const auto& consume, const auto& fits_bearing_run) {
       const auto project = [&](std::size_t i) {
         const auto& sample = samples[i];
         const auto value = plot_value(sample);
@@ -815,11 +871,10 @@ void TimeSeriesChart::draw(const Context& cr) const {
       };
       index.visit_decimated(static_cast<std::size_t>(begin - samples.begin()),
           static_cast<std::size_t>(end - samples.begin()),
-          [&](std::size_t first, std::size_t last) {
-            // Bearings have additional, stateful half-turn splits. Replay these
-            // samples in order so north crossings never acquire a false edge.
-            return !bearings && std::floor(to_x(samples[first].time) * pixel_scale) ==
-                                std::floor(to_x(samples[last].time) * pixel_scale);
+          [&](std::size_t first, std::size_t last, double low, double high) {
+            const auto first_x = to_x(samples[first].time);
+            return std::floor(first_x * pixel_scale) == std::floor(to_x(samples[last].time) * pixel_scale) &&
+                (!bearings || fits_bearing_run(first_x, low, high));
           }, project);
     }, [&](std::optional<detail::TracePoint> point) {
           if (!point) {

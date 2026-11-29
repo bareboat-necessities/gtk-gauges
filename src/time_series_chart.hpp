@@ -196,6 +196,7 @@ private:
   void detach_controllers();
   Sample make_sample(TimePoint time, std::optional<double> value, const Sample* anchor,
                      DataQuality quality = DataQuality::valid) const;
+  void unwrap(Sample& sample, const Sample* anchor) const;
   const Sample* anchor_at(TimePoint time) const;
   TimePoint display_now() const { return display_now(domain_); }
   TimePoint display_now(Domain domain) const;
