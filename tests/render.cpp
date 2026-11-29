@@ -479,6 +479,26 @@ void batch_history_and_quality() {
   CHECK(fragile.sample_count() == 1 && fragile.latest_plotted_value() == 10);
 }
 
+void extreme_bearing_projection() {
+  using Chart = TimeSeriesChart;
+  class ProjectedBearing : public Chart {
+  public:
+    ProjectedBearing() : Chart({"SET", "°", 1, 0, Scale::bearing_degrees}) {}
+  private:
+    std::optional<double> display_value(std::optional<double> value) const override {
+      if (!value) return std::nullopt;
+      return *value < 180 ? maximum : -maximum;
+    }
+  } chart;
+  const auto t = Chart::WallTime{} + 10000h;
+  CHECK(chart.advance_display_time(t));
+  CHECK(chart.set_predictions({t, t + 10min}, {{t, 5}, {t + 20min, 185}}));
+  const auto inspection = chart.inspect_at(t + 10min);
+  CHECK(inspection && std::isfinite(inspection->value));
+  CHECK(inspection->value >= 0 && inspection->value < 360);
+  Snapshot(chart, 420, 200);
+}
+
 void forecast_viewport() {
   const auto now = TimeSeriesChart::WallTime{} + 10000h;
   GaugeTheme test_palette;
@@ -677,6 +697,7 @@ int main() {
   chart_clocks_and_inspection();
   forecast_issue_history();
   batch_history_and_quality();
+  extreme_bearing_projection();
   forecast_viewport();
   check_horizon();
   render_matrix();

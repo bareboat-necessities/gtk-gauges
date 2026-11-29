@@ -94,7 +94,11 @@ std::optional<double> TimeSeriesChart::prepare_value(std::optional<double> value
 std::optional<double> TimeSeriesChart::display_value(std::optional<double> value) const { return value; }
 
 std::optional<double> TimeSeriesChart::plot_value(const Sample& sample) const {
-  return sample.plotted ? drawing::finite(display_value(sample.plotted)) : std::nullopt;
+  if (!sample.plotted) return std::nullopt;
+  const auto value = drawing::finite(display_value(sample.plotted));
+  if (value && options_.scale == Scale::bearing_degrees && (*value < 0 || *value >= 360.0))
+    return normalize_bearing(*value);
+  return value;
 }
 
 void TimeSeriesChart::rebuild_history_index() {
