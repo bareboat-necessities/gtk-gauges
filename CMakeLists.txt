@@ -77,3 +77,43 @@ install(EXPORT gtk_gaugesTargets NAMESPACE gtk_gauges:: DESTINATION "${gtk_gauge
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/gtk_gaugesConfig.cmake"
   DESTINATION "${gtk_gauges_cmake_dir}"
 )
+
+option(GTK_GAUGES_SANITIZE "Instrument the library and its callers with ASan and UBSan" OFF)
+if(GTK_GAUGES_SANITIZE)
+  if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    message(FATAL_ERROR "GTK_GAUGES_SANITIZE requires GCC or Clang")
+  endif()
+  target_compile_options(gtk_gauges PUBLIC -fsanitize=address,undefined -fno-omit-frame-pointer)
+  target_link_options(gtk_gauges PUBLIC -fsanitize=address,undefined)
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+  add_executable(gtk_gauges_numerics tests/numerics.cpp)
+  add_executable(gtk_gauges_render_tests tests/render.cpp)
+  foreach(test_target IN ITEMS gtk_gauges_numerics gtk_gauges_render_tests)
+    target_link_libraries(${test_target} PRIVATE gtk_gauges::gtk_gauges)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+      target_compile_options(${test_target} PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+  endforeach()
+  add_test(NAME numerics COMMAND gtk_gauges_numerics)
+  add_test(NAME render COMMAND gtk_gauges_render_tests)
+  add_test(NAME render_hidpi COMMAND gtk_gauges_render_tests)
+  set_tests_properties(render render_hidpi PROPERTIES ENVIRONMENT "G_DEBUG=fatal-criticals;GSK_RENDERER=cairo")
+  set_property(TEST render_hidpi APPEND PROPERTY ENVIRONMENT
+    "GDK_SCALE=2" "GTK_GAUGES_EXPECT_HIDPI=1")
+  if(GTK_GAUGES_BUILD_DEMOS)
+    foreach(demo IN ITEMS wind_demo marine_demo ins_demo environment_demo)
+      add_test(NAME smoke_${demo} COMMAND ${demo})
+      set_tests_properties(smoke_${demo} PROPERTIES ENVIRONMENT
+        "GTK_GAUGES_SMOKE=1;GTK_GAUGES_SHOW_WATER=1;G_DEBUG=fatal-criticals;GSK_RENDERER=cairo")
+    endforeach()
+  endif()
+endif()
+
+option(GTK_GAUGES_BUILD_BENCHMARK "Build the offscreen rendering benchmark" OFF)
+if(GTK_GAUGES_BUILD_BENCHMARK)
+  add_executable(gtk_gauges_benchmark benchmarks/render.cpp)
+  target_link_libraries(gtk_gauges_benchmark PRIVATE gtk_gauges::gtk_gauges)
+endif()
