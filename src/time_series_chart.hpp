@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -28,6 +29,8 @@ public:
     std::function<TimePoint()> monotonic;
     std::function<WallTime()> absolute;
   };
+  enum class AbsoluteLabelRefresh { with_data, always, on_redraw };
+  void set_absolute_label_refresh(AbsoluteLabelRefresh policy);
   enum class Accent { blue, green, amber };
 
   struct Options {
@@ -50,6 +53,10 @@ public:
     double value;
     bool predicted;
     bool interpolated;
+    DataQuality quality = DataQuality::valid;
+    std::optional<ReadingClock::time_point> received_at = {};
+    std::optional<Timestamp> forecast_generated_at = {};
+    std::optional<Timestamp> forecast_available_at = {};
   };
 
   void set_interaction_enabled(bool enabled);
@@ -158,6 +165,7 @@ private:
     std::vector<Sample> samples;
     std::vector<ForecastEvent> events;
     detail::TraceIndex index;
+    bool has_predictions = false;
   };
 
   std::optional<double> plot_value(const Sample& sample) const;
@@ -177,7 +185,6 @@ private:
   std::vector<Activation>::const_iterator next_activation(TimePoint now) const;
   const Forecast* forecast_at(TimePoint now) const;
   bool forecast_active(const Forecast* forecast, TimePoint now) const;
-  void plan_clock_redraw(TimePoint now) const;
   static constexpr double chart_width = 420, chart_height = 200;
   static constexpr double left = 65, right = 398, top = 43, bottom = 161;
   struct View {
@@ -186,6 +193,7 @@ private:
     long double span() const { return last - first; }
   };
   View viewport(TimePoint now) const;
+  void plan_clock_redraw(TimePoint now, View view, bool visible_history, const Forecast* issue) const;
   TimePoint clamp_view_start(TimePoint first, TimePoint now) const;
   TimePoint shift_time(TimePoint time, long double seconds) const;
   void touch_view();
@@ -224,6 +232,7 @@ private:
   bool replay_running_ = false;
   ClockMode clock_mode_ = ClockMode::live;
   ClockSources sources_;
+  AbsoluteLabelRefresh label_refresh_ = AbsoluteLabelRefresh::with_data;
   std::optional<std::pair<double, double>> fixed_range_;
   std::string reference_;
   Domain domain_ = Domain::unset;
@@ -233,6 +242,7 @@ private:
   std::optional<TimePoint> return_at_;
   std::optional<double> cursor_fraction_;
   std::vector<Glib::RefPtr<Gtk::EventController>> controllers_;
+  std::vector<sigc::connection> controller_connections_;
   double drag_offset_ = 0.0;
   double pinch_scale_ = 1.0;
 };

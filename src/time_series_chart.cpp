@@ -104,8 +104,12 @@ void TimeSeriesChart::rebuild_history_index() {
 
 void TimeSeriesChart::build_forecast_index(Forecast& forecast) {
   forecast.index.clear();
-  for (std::size_t i = 0; i < forecast.samples.size(); ++i)
-    forecast.index.append(i, plot_value(forecast.samples[i]));
+  forecast.has_predictions = false;
+  for (std::size_t i = 0; i < forecast.samples.size(); ++i) {
+    const auto value = plot_value(forecast.samples[i]);
+    forecast.index.append(i, value);
+    forecast.has_predictions |= value.has_value();
+  }
 }
 
 void TimeSeriesChart::invalidate_display_projection() {
@@ -132,7 +136,7 @@ TimeSeriesChart::Sample TimeSeriesChart::make_sample(
     TimePoint time, std::optional<double> value, const Sample* anchor, DataQuality status) const {
   status = checked_quality(status);
   const bool supplied = value.has_value();
-  value = drawing::finite(prepare_value(value));
+  value = drawing::finite(prepare_value(drawing::finite(value)));
   if (status == DataQuality::valid || status == DataQuality::estimated) {
     if (!value) status = supplied ? DataQuality::invalid : DataQuality::unavailable;
   }
@@ -322,7 +326,8 @@ bool TimeSeriesChart::set_predictions(ForecastIssue issue, const std::vector<Pre
   }
   for (const auto& event : events) {
     if (values.empty() || event.valid_at < values.front().valid_at ||
-        event.valid_at > values.back().valid_at || !prepare_value(event.value) ||
+        event.valid_at > values.back().valid_at || !std::isfinite(event.value) ||
+        !drawing::finite(prepare_value(event.value)) ||
         *event_text(event.kind) == '\0') return false;
   }
   forecast.events = events;
@@ -569,7 +574,7 @@ const TimeSeriesChart::Forecast* TimeSeriesChart::forecast_at(TimePoint now) con
 }
 
 bool TimeSeriesChart::forecast_active(const Forecast* forecast, TimePoint now) const {
-  return forecast && !forecast->samples.empty() && now >= forecast->available &&
+  return forecast && forecast->has_predictions && now >= forecast->available &&
       (!forecast->expires || now < *forecast->expires) && now <= forecast->samples.back().time;
 }
 
@@ -578,39 +583,64 @@ bool TimeSeriesChart::has_active_forecast() const {
   return forecast_active(forecast_at(now), now);
 }
 
-void TimeSeriesChart::plan_clock_redraw(TimePoint now) const {
-  const auto return_deadline = following_clock() ? std::optional<TimePoint>{} : return_at_;
-  if (return_deadline) set_content_deadline(*return_deadline);
-  if (clock_mode_ == ClockMode::manual || (clock_mode_ == ClockMode::replay && !replay_running_)) return;
-  const auto rate = replay_running_ ? replay_rate_ : 1.0;
-  const bool has_history = !samples_.empty() && now >= samples_.front().time &&
-      elapsed(now, samples_.back().time) <= window_.count();
-  const bool has_issue = !forecasts_.empty() && future_window_ > Seconds::zero();
-  const bool active = has_issue && forecast_active(forecast_at(now), now);
-  const auto upcoming = next_activation(now);
-  const bool future_issue = has_issue && upcoming != activations_.end();
-  const bool future_sample = !samples_.empty() && now < samples_.front().time;
-  const bool absolute_axis = domain_ == Domain::absolute && future_window_ > Seconds::zero();
-  if (!has_history && !has_issue && !future_sample && !absolute_axis) return;
+void TimeSeriesChart::set_absolute_label_refresh(AbsoluteLabelRefresh policy) {
+  if (policy != AbsoluteLabelRefresh::with_data && policy != AbsoluteLabelRefresh::always &&
+      policy != AbsoluteLabelRefresh::on_redraw) return;
+  label_refresh_ = policy;
+  data_changed();
+}
 
-  // Chart motion is limited to a pixel-scale cadence and to 25 Hz at most.
-  // Absolute charts recheck wall time at least once a second while displaying an issue.
-  const double span = std::max(window_.count(), future_window_.count());
-  double delay = has_history || active || future_issue
-      ? std::clamp(span / (rate * std::max(1, get_width()) * get_scale_factor()), 0.04, 1.0)
-      : 60.0 / rate;
-  const auto boundary = [&](TimePoint time) {
-    if (time > now) delay = std::min(delay, elapsed(time, now) / rate);
+void TimeSeriesChart::plan_clock_redraw(TimePoint now, View view, bool visible_history,
+                                       const Forecast* issue) const {
+  if (!get_mapped()) return;
+  const bool following = following_clock();
+  if (!following && return_at_) set_content_deadline(*return_at_);
+  if (clock_mode_ == ClockMode::manual || (clock_mode_ == ClockMode::replay && !replay_running_) ||
+      now == TimePoint::max()) return;
+
+  const long double rate = replay_running_ ? replay_rate_ : 1.0;
+  const bool forecast_layout = future_window_ > Seconds::zero();
+  const bool shows_future = forecast_layout && view.last > 0;
+  const bool active = forecast_layout && forecast_active(issue, now);
+  const auto upcoming = next_activation(now);
+  const auto ui_now = ReadingClock::now();
+  const auto schedule_after = [&](long double seconds) {
+    const auto next = shifted(ui_now, std::max(seconds / rate, 0.001L));
+    if (next > ui_now) set_content_deadline(next);
   };
-  if (future_issue) boundary(upcoming->time);
-  if (future_sample) boundary(samples_.front().time);
-  if (const auto* issue = forecast_at(now)) {
+  const auto boundary = [&](TimePoint time) {
+    if (time > now) schedule_after(elapsed(time, now));
+  };
+
+  if (forecast_layout && upcoming != activations_.end()) boundary(upcoming->time);
+  if (active) {
     if (issue->expires) boundary(*issue->expires);
-    if (!issue->samples.empty() && issue->samples.back().time != TimePoint::max())
+    if (issue->samples.back().time != TimePoint::max())
       boundary(issue->samples.back().time + TimePoint::duration{1});
   }
-  const auto next = shifted(ReadingClock::now(), std::max(delay, 0.001));
-  set_content_deadline(return_deadline ? std::min(next, *return_deadline) : next);
+  const auto future = std::upper_bound(samples_.begin(), samples_.end(), now,
+      [](TimePoint time, const Sample& sample) { return time < sample.time; });
+  if (future != samples_.end() && (following || view.last >= 0)) boundary(future->time);
+  if (following && visible_history && future != samples_.begin()) {
+    const auto last = shifted(std::prev(future)->time, -view.first);
+    if (last < TimePoint::max()) boundary(last + TimePoint::duration{1});
+  }
+
+  if ((visible_history && following) || (active && shows_future)) {
+    // An upper bound of 25 Hz in real time, with slower redraws for wide windows.
+    const auto pixels = static_cast<long double>(std::max(1, get_width())) * get_scale_factor();
+    schedule_after(std::max(0.04L * rate, view.span() / pixels));
+  }
+  if (domain_ == Domain::absolute && forecast_layout &&
+      (label_refresh_ == AbsoluteLabelRefresh::always ||
+       (label_refresh_ == AbsoluteLabelRefresh::with_data && (visible_history || active))) &&
+      following) {
+    const auto epoch = std::chrono::duration<long double>(now.time_since_epoch()).count();
+    for (const auto offset : {view.first, view.last}) {
+      const long double within_minute = std::fmod(epoch + offset, 60.0L);
+      schedule_after(within_minute < 0 ? -within_minute : 60.0L - within_minute);
+    }
+  }
 }
 
 TimePoint TimeSeriesChart::shift_time(TimePoint time, long double seconds) const { return shifted(time, seconds); }
@@ -633,9 +663,9 @@ std::optional<TimeSeriesChart::Inspection> TimeSeriesChart::inspect_at(WallTime 
 }
 
 std::optional<TimeSeriesChart::Inspection> TimeSeriesChart::inspect(TimePoint time, TimePoint now) const {
-  const auto result = [&](TimePoint stamp, double value, bool predicted, bool interpolated) {
-    Timestamp timestamp = domain_ == Domain::absolute ? Timestamp{WallTime(stamp.time_since_epoch())} : Timestamp{stamp};
-    return Inspection{timestamp, value, predicted, interpolated};
+  const auto timestamp = [&](TimePoint time) -> Timestamp {
+    if (domain_ == Domain::absolute) return WallTime(time.time_since_epoch());
+    return time;
   };
   if (time <= now) {
     auto end = std::upper_bound(samples_.begin(), samples_.end(), now,
@@ -648,7 +678,8 @@ std::optional<TimeSeriesChart::Inspection> TimeSeriesChart::inspect(TimePoint ti
       if (elapsed(time, std::prev(next)->time) <= elapsed(next->time, time)) --next;
     }
     const auto value = plot_value(*next);
-    return value ? std::optional{result(next->time, *value, false, false)} : std::nullopt;
+    if (!value) return std::nullopt;
+    return Inspection{timestamp(next->time), *value, false, false, next->quality, next->received};
   }
   const auto* issue = forecast_at(now);
   if (!forecast_active(issue, now)) return std::nullopt;
@@ -659,7 +690,9 @@ std::optional<TimeSeriesChart::Inspection> TimeSeriesChart::inspect(TimePoint ti
   if (interpolated && next == issue->samples.begin()) return std::nullopt;
   const auto value = interpolated ? interpolate(*std::prev(next), *next,
       elapsed(time, std::prev(next)->time) / elapsed(next->time, std::prev(next)->time)) : plot_value(*next);
-  return value ? std::optional{result(time, *value, true, interpolated)} : std::nullopt;
+  if (!value) return std::nullopt;
+  return Inspection{timestamp(time), *value, true, interpolated, DataQuality::estimated, {},
+                    timestamp(issue->generated), timestamp(issue->available)};
 }
 
 std::optional<double> TimeSeriesChart::latest_plotted_value() const {
@@ -696,7 +729,6 @@ void TimeSeriesChart::draw(const Context& cr) const {
   const bool centered = options_.scale == Scale::symmetric_zero;
   const auto now = display_now();
   const auto view = viewport(now);
-  plan_clock_redraw(now);
   const auto* forecast = forecast_at(now);
   const bool active = forecast_active(forecast, now);
   const auto& unit = options_.unit;
@@ -706,10 +738,12 @@ void TimeSeriesChart::draw(const Context& cr) const {
       [&](const Sample& sample) { return elapsed(sample.time, now) <= history_limit; });
   const auto history_begin = std::partition_point(samples_.begin(), history_end,
       [&](const Sample& sample) { return elapsed(sample.time, now) < view.first; });
+  plan_clock_redraw(now, view, history_begin != history_end, forecast);
   const auto* latest = history_begin != history_end ? &*std::prev(history_end) : nullptr;
   const auto latest_value = latest ? plot_value(*latest) : std::nullopt;
-  auto status = latest ? quality(Reading<double>{latest->raw, latest->received, latest->quality})
-                       : DataQuality::unavailable;
+  auto status = latest ? latest->quality : DataQuality::unavailable;
+  if (latest && clock_mode_ == ClockMode::live && following_clock())
+    status = quality(Reading<double>{latest->raw, latest->received, latest->quality});
   if (latest && latest->plotted && !latest_value) status = DataQuality::invalid;
   auto readout = latest_value ? number(*latest_value, precision) + unit : quality_text(status);
   if (latest_value) readout += status_suffix(status);
@@ -824,7 +858,7 @@ void TimeSeriesChart::draw(const Context& cr) const {
     const char* legend = "NO FORECAST";
     if (active) legend = "MEASURED / FORECAST (DASHED)";
     else if (!forecast && next_activation(now) != activations_.end()) legend = "FORECAST NOT YET VALID";
-    else if (forecast && !forecast->samples.empty()) legend = "FORECAST EXPIRED";
+    else if (forecast && forecast->has_predictions) legend = "FORECAST EXPIRED";
     label(cr, s, reference_.empty() ? legend : reference_ + " · " + legend,
           {std::midpoint(left, right), 192}, 9, s.muted, Align::center, false, right - left);
   } else {
@@ -916,7 +950,7 @@ void TimeSeriesChart::draw(const Context& cr) const {
     for (auto event = events; event != forecast->events.end(); ++event) {
       const TimePoint time(event->valid_at.time_since_epoch());
       if (elapsed(time, now) > view.last) break;
-      const auto value = display_value(prepare_value(event->value));
+      const auto value = plot_value(make_sample(time, event->value, nullptr));
       if (!value) continue;
       const double x = to_x(time), y = to_y(*value);
       dot(cr, {x, y}, 2.7, s.amber);
@@ -939,8 +973,10 @@ void TimeSeriesChart::draw(const Context& cr) const {
       const auto stamp = std::visit([](auto time) { return TimePoint(time.time_since_epoch()); }, item->time);
       const std::string when = domain_ == Domain::absolute
           ? local_label(stamp, 0, true, true) : time_label(elapsed(stamp, now));
-      const auto text = std::string(item->predicted ? (item->interpolated ? "PREDICTED EST · " : "PREDICTED · ") : "MEASURED · ") +
-          when + " · " + number(item->value, precision) + unit;
+      const char* provenance = item->predicted
+          ? (item->interpolated ? "FORECAST INTERPOLATED" : "FORECAST")
+          : (item->quality == DataQuality::estimated ? "ESTIMATED" : "MEASURED");
+      const auto text = std::string(provenance) + " · " + when + " · " + number(item->value, precision) + unit;
       dot(cr, {to_x(stamp), to_y(item->value)}, 3, item->predicted ? s.forecast : accent);
       rounded_rect(cr, left + 4, top + 3, right - left - 8, 18, 4);
       color(cr, s.panel, 0.94);
