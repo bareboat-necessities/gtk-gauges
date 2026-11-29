@@ -149,7 +149,7 @@ void charts() {
   CHECK(yaw.sample_count() == 2);
   yaw.set_window(500ms);
   CHECK(yaw.sample_count() == 1);
-  CHECK(yaw.advance_display_time(start + 7s) && yaw.sample_count() == 0);
+  CHECK(yaw.advance_display_time(start + 7s) && yaw.sample_count() == 1);
   CHECK(!yaw.advance_display_time(start + 6s));
   CHECK(!yaw.set_vertical_range(5, 5) && yaw.set_vertical_range(-maximum, maximum));
   CHECK(yaw.append_sample(start + 7s, maximum));
@@ -176,6 +176,7 @@ void charts() {
   tide.clear();
   CHECK(tide.append_sample(start, 2));
   CHECK(tide.set_forecast(start, 6h, {{start + 1h, 1}, {start + 3h, 2}}));
+  CHECK(tide.advance_display_time(start + 2h));
   CHECK(tide.append_sample(start + 2h, 1.9) && tide.has_active_forecast());
   CHECK(tide.advance_display_time(start + 4h) && !tide.has_active_forecast());
 

@@ -72,6 +72,7 @@ install(FILES
   src/marine_gauges.hpp
   src/ins_gauges.hpp
   src/time_series_chart.hpp
+  src/trace_index.hpp
   src/environment_gauges.hpp
   DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/gtk-gauges"
 )

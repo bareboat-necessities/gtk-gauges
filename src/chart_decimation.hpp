@@ -22,9 +22,8 @@ struct TracePointLess {
 };
 
 // Each contiguous pixel column emits its first, min, max and last timestamps.
-template<class Iterator, class Project, class Emit>
-void decimate_trace(Iterator begin, Iterator end, double pixels_per_unit, bool bearing,
-                    Project project, Emit emit,
+template<class Visit, class Emit>
+void decimate_trace(double pixels_per_unit, bool bearing, Visit visit, Emit emit,
                     std::optional<TracePoint> entry = {}, std::optional<TracePoint> exit = {}) {
   using Indexed = std::pair<std::size_t, TracePoint>;
   std::array<Indexed, 4> bucket{};
@@ -70,9 +69,18 @@ void decimate_trace(Iterator begin, Iterator end, double pixels_per_unit, bool b
     }
   };
   if (entry) consume(entry);
-  for (; begin != end; ++begin) consume(project(*begin));
+  visit(consume);
   if (exit) consume(exit);
   flush();
+}
+
+template<class Iterator, class Project, class Emit>
+void decimate_trace(Iterator begin, Iterator end, double pixels_per_unit, bool bearing,
+                    Project project, Emit emit,
+                    std::optional<TracePoint> entry = {}, std::optional<TracePoint> exit = {}) {
+  decimate_trace(pixels_per_unit, bearing, [&](const auto& consume) {
+    for (; begin != end; ++begin) consume(project(*begin));
+  }, emit, entry, exit);
 }
 
 } // namespace gtk_gauges::detail
