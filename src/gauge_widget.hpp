@@ -36,11 +36,12 @@ protected:
   void set_palette(const GaugeTheme& theme) { palette_ = theme; invalidate_static(); }
   void begin_render();
   void invalidate_static();
-  void discard_static() { static_.reset(); }
   const Cairo::RefPtr<Cairo::ImageSurface>& static_surface() const { return static_; }
   Cairo::RefPtr<Cairo::Context> build_static(int width, int height);
   bool static_matches(int width, int height) const;
-  void paint_static(const Context& cr) const;
+  void paint_static(const Context& cr, double x = 0, double y = 0, double scale = 1) const;
+  bool static_at_device_scale() const;
+  int static_width() const { return cache_width_; }
 
 private:
   GaugeTheme palette_;

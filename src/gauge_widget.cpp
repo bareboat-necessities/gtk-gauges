@@ -78,8 +78,7 @@ void GaugeWidget::invalidate_static() {
 }
 
 bool GaugeWidget::static_matches(int width, int height) const {
-  return static_ && cache_width_ == width && cache_height_ == height &&
-         cache_scale_ == get_scale_factor();
+  return static_at_device_scale() && cache_width_ == width && cache_height_ == height;
 }
 
 Cairo::RefPtr<Cairo::Context> GaugeWidget::build_static(int width, int height) {
@@ -97,8 +96,14 @@ Cairo::RefPtr<Cairo::Context> GaugeWidget::build_static(int width, int height) {
   return Cairo::Context::create(static_);
 }
 
-void GaugeWidget::paint_static(const Context& cr) const {
+bool GaugeWidget::static_at_device_scale() const {
+  return static_ && cache_scale_ == get_scale_factor();
+}
+
+void GaugeWidget::paint_static(const Context& cr, double x, double y, double scale) const {
   cr->save();
+  cr->translate(x, y);
+  cr->scale(scale, scale);
   cr->set_source(static_, 0, 0);
   cr->paint();
   cr->restore();

@@ -192,16 +192,8 @@ void CircularGauge::draw_zone_arc(const Cairo::RefPtr<Cairo::Context>& cr,
   cr->stroke();
 }
 
-void CircularGauge::draw_face(const Context& cr, int width, int height,
-                              double cx, double cy, double r) const {
+void CircularGauge::draw_face(const Context& cr, double cx, double cy, double r) const {
   constexpr double two_pi = 2.0 * std::numbers::pi;
-  // Background (transparent by default)
-  if (style_.bg.get_alpha() > 0.0) {
-    set_source_rgba(cr, style_.bg);
-    cr->rectangle(0, 0, width, height);
-    cr->fill();
-  }
-
   // Face
   set_source_rgba(cr, style_.face);
   cr->arc(cx, cy, r, 0, two_pi);
@@ -302,22 +294,33 @@ void CircularGauge::on_draw_gauge(const Context& cr, int width, int height) {
   if (legacy_style_access_) style_ = safe_style(style_);
   const double cx = width * 0.5;
   const double cy = height * 0.5;
-  const double r = std::min(width, height) * 0.475;
-  // A size that changes every frame during an interactive resize gets painted directly.
-  const bool resizing = last_width_ > 0 && (last_width_ != width || last_height_ != height);
-  last_width_ = width;
-  last_height_ = height;
-  if (resizing) discard_static();
-  if (!static_matches(width, height) || cached_style_ != style_) {
-    const auto face = resizing ? Cairo::RefPtr<Cairo::Context>{} : build_static(width, height);
-    if (face) {
-      draw_face(face, width, height, cx, cy, r);
-      cached_style_ = style_;
-    } else {
-      draw_face(cr, width, height, cx, cy, r);
-    }
+  const int side = std::min(width, height);
+  const double r = side * 0.475;
+  if (style_.bg.get_alpha() > 0.0) {
+    set_source_rgba(cr, style_.bg);
+    cr->rectangle(0, 0, width, height);
+    cr->fill();
   }
-  if (static_surface()) paint_static(cr);
+
+  // The transparent face is square and can follow a changing allocation
+  // without a new image on every size event. Rebuild once the size settles.
+  const bool resizing = last_side_ != 0 && last_side_ != side;
+  last_side_ = side;
+  const double scale = static_surface() ? static_cast<double>(side) / static_width() : 1.0;
+  const bool reuse_during_resize = resizing && static_at_device_scale() &&
+      scale >= 0.84 && scale <= 1.16 && cached_style_ == style_;
+  if (reuse_during_resize) {
+    paint_static(cr, cx - side * 0.5, cy - side * 0.5, scale);
+  } else {
+    if (!static_matches(side, side) || cached_style_ != style_) {
+      if (const auto face = build_static(side, side)) {
+        draw_face(face, side * 0.5, side * 0.5, r);
+        cached_style_ = style_;
+      }
+    }
+    if (static_surface()) paint_static(cr, cx - side * 0.5, cy - side * 0.5);
+    else draw_face(cr, cx, cy, r);
+  }
 
   const auto status = readout_quality();
   auto readout = readout_text(status);

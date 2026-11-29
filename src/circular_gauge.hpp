@@ -134,12 +134,11 @@ protected:
   Style style_;
 
 private:
-  void draw_face(const Context& cr, int width, int height, double cx, double cy, double radius) const;
+  void draw_face(const Context& cr, double cx, double cy, double radius) const;
   Reading<double> reading_;
   Style cached_style_;
   bool legacy_style_access_ = false;
-  int last_width_ = 0;
-  int last_height_ = 0;
+  int last_side_ = 0;
 };
 
 } // namespace gtk_gauges
