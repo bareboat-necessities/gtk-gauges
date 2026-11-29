@@ -22,6 +22,7 @@ add_library(gtk_gauges STATIC
   src/ins_gauges.cpp
   src/motion_chart.cpp
   src/time_series_chart.cpp
+  src/chart_interaction.cpp
   src/environment_gauges.cpp
 )
 add_library(gtk_gauges::gtk_gauges ALIAS gtk_gauges)
@@ -70,6 +71,7 @@ install(FILES
   src/circular_gauge.hpp
   src/wind_instrument.hpp
   src/marine_gauges.hpp
+  src/marine_drawing.hpp
   src/ins_gauges.hpp
   src/time_series_chart.hpp
   src/trace_index.hpp
@@ -105,8 +107,9 @@ if(BUILD_TESTING)
   add_test(NAME render COMMAND gtk_gauges_render_tests)
   add_test(NAME render_hidpi COMMAND gtk_gauges_render_tests)
   add_test(NAME scheduling COMMAND gtk_gauges_scheduling)
-  set_tests_properties(render render_hidpi scheduling PROPERTIES ENVIRONMENT "G_DEBUG=fatal-criticals;GSK_RENDERER=cairo")
-  set_property(TEST render_hidpi APPEND PROPERTY ENVIRONMENT
+  add_test(NAME scheduling_hidpi COMMAND gtk_gauges_scheduling)
+  set_tests_properties(render render_hidpi scheduling scheduling_hidpi PROPERTIES ENVIRONMENT "G_DEBUG=fatal-criticals;GSK_RENDERER=cairo")
+  set_property(TEST render_hidpi scheduling_hidpi APPEND PROPERTY ENVIRONMENT
     "GDK_SCALE=2" "GTK_GAUGES_EXPECT_HIDPI=1")
   if(GTK_GAUGES_BUILD_DEMOS)
     foreach(demo IN ITEMS wind_demo marine_demo ins_demo environment_demo)

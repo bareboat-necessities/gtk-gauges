@@ -222,8 +222,7 @@ void RateOfTurnGauge::set_rate_deg_per_min(std::optional<double> rate) {
 }
 
 void RateOfTurnGauge::set_rate_reading(Reading<double> rate) {
-  rate_ = finite_reading(rate);
-  data_changed();
+  if (replace_reading(rate_, finite_reading(rate))) data_changed();
 }
 
 void RateOfTurnGauge::set_limit_deg_per_min(double limit) {
@@ -252,8 +251,7 @@ void RateOfTurnGauge::draw_static(const Context& cr) const {
     const bool major = tick % 5 == 0;
     const double angle = tick * 6.0;
     const auto& accent = tick < 0 ? s.port : tick > 0 ? s.starboard : s.text;
-    line(cr, polar(hub, 109, angle), polar(hub, major ? 96 : 103, angle),
-         major ? 2.2 : 1.1, major ? accent : s.tick);
+    radial_tick(cr, hub, angle, 109, major ? 96 : 103, major ? 2.2 : 1.1, major ? accent : s.tick);
     if (major) {
       const double magnitude = limit_ * (std::abs(tick) / 15.0);
       label(cr, s, number(magnitude, magnitude < 10.0 && magnitude > 0.0 ? 1 : 0),

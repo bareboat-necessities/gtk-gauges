@@ -69,10 +69,9 @@ void CircularGauge::set_value(double value) { set_reading(Reading<double>::measu
 
 void CircularGauge::set_reading(Reading<double> reading) {
   reading = validate_reading(std::move(reading), [this](double value) { return accepts_value(value); });
-  const bool changed = reading.value != reading_.value || reading.quality != reading_.quality;
-  reading_ = reading;
+  const bool changed = replace_reading(reading_, reading);
   if (reading_.value) value_ = std::clamp(*reading_.value, min_v_, max_v_);
-  if (changed || tracks_freshness() || legacy_style_access_) data_changed();
+  if (changed || legacy_style_access_) data_changed();
 }
 
 void CircularGauge::clear_value() { set_reading({}); }

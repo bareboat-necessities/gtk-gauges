@@ -11,6 +11,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <variant>
+#include <gtkmm/eventcontroller.h>
 
 namespace gtk_gauges {
 
@@ -39,9 +41,27 @@ public:
   };
 
   explicit TimeSeriesChart(Options options);
+  ~TimeSeriesChart() override;
 
-  // Older observations are rejected. A matching timestamp replaces the newest
-  // observation, and a missing reading breaks the trace.
+  using Timestamp = std::variant<TimePoint, WallTime>;
+  struct Inspection {
+    Timestamp time;
+    double value;
+    bool predicted;
+    bool interpolated;
+  };
+
+  void set_interaction_enabled(bool enabled);
+  void set_return_to_live_after(Seconds delay);
+  bool zoom_view(double factor, double anchor_fraction = 0.5);
+  bool pan_view(double fraction);
+  void reset_view();
+  bool following_clock() const;
+  std::optional<Inspection> inspect_at(TimePoint time) const;
+  std::optional<Inspection> inspect_at(WallTime time) const;
+
+  // Monotonic samples are ordered. UTC observations may be backfilled within
+  // retention. Matching timestamps replace readings; missing values break the trace.
   virtual bool append_sample(TimePoint time, std::optional<double> value);
   bool append_observation(WallTime time, std::optional<double> value);
   bool append_observation_reading(WallTime time, Reading<double> value);
@@ -134,6 +154,22 @@ private:
   const Forecast* forecast_at(TimePoint now) const;
   bool forecast_active(const Forecast* forecast, TimePoint now) const;
   void plan_clock_redraw(TimePoint now) const;
+  static constexpr double chart_width = 420, chart_height = 200;
+  static constexpr double left = 65, right = 398, top = 43, bottom = 161;
+  struct View {
+    long double first;
+    long double last;
+    long double span() const { return last - first; }
+  };
+  View viewport(TimePoint now) const;
+  TimePoint clamp_view_start(TimePoint first, TimePoint now) const;
+  TimePoint shift_time(TimePoint time, long double seconds) const;
+  void touch_view();
+  std::optional<Inspection> inspect(TimePoint time, TimePoint now) const;
+  std::optional<double> interpolate(const Sample& a, const Sample& b, double fraction) const;
+  std::optional<double> pointer_fraction(double x, double y) const;
+  void move_cursor(std::optional<double> fraction);
+  void detach_controllers();
   Sample make_sample(TimePoint time, std::optional<double> value, const Sample* anchor,
                      DataQuality quality = DataQuality::valid) const;
   const Sample* anchor_at(TimePoint time) const;
@@ -154,12 +190,21 @@ private:
   std::optional<TimePoint> cursor_;
   TimePoint replay_origin_{};
   double replay_rate_ = 1.0;
+  bool manual_set_ = false;
   bool replay_running_ = false;
   ClockMode clock_mode_ = ClockMode::live;
   ClockSources sources_;
   std::optional<std::pair<double, double>> fixed_range_;
   std::string reference_;
   Domain domain_ = Domain::unset;
+  std::optional<TimePoint> view_start_;
+  double view_scale_ = 1.0;
+  Seconds return_delay_{30.0};
+  std::optional<TimePoint> return_at_;
+  std::optional<double> cursor_fraction_;
+  std::vector<Glib::RefPtr<Gtk::EventController>> controllers_;
+  double drag_offset_ = 0.0;
+  double pinch_scale_ = 1.0;
 };
 
 } // namespace gtk_gauges

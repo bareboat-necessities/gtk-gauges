@@ -37,8 +37,18 @@ protected:
     return status;
   }
 
+  template<class T>
+  bool replace_reading(Reading<T>& current, Reading<T> next) const {
+    const bool changed = current.value != next.value || current.quality != next.quality ||
+        (tracks_freshness() && next.value && has_indicator(next.quality) && current.timestamp != next.timestamp);
+    current = std::move(next);
+    return changed;
+  }
+
   const GaugeTheme& appearance() const { return palette_; }
   void set_palette(const GaugeTheme& theme) { palette_ = theme; invalidate_static(); }
+  // Legacy custom draw handlers can use begin_render; prefer RenderScope.
+  void begin_render();
   class RenderScope {
   public:
     explicit RenderScope(GaugeWidget& widget);
@@ -52,7 +62,6 @@ protected:
   void defer_cache_settlement(ReadingClock::duration quiet_period);
   bool cache_settling() const;
   void cancel_cache_settlement() { cache_deadline_.reset(); }
-  ReadingClock::time_point render_time() const { return render_time_; }
   void invalidate_static();
   const Cairo::RefPtr<Cairo::ImageSurface>& static_surface() const { return static_; }
   Cairo::RefPtr<Cairo::Context> build_static(int width, int height);
@@ -65,7 +74,6 @@ private:
   friend class RefreshScheduler;
   void on_map() override;
   void on_unmap() override;
-  void begin_render();
   void finish_render();
   void track_freshness(ReadingClock::time_point timestamp) const;
   void schedule(ReadingClock::time_point now, bool during_render = false);

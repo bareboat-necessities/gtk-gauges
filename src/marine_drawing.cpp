@@ -43,6 +43,20 @@ private:
 
 } // namespace
 
+Point FitTransform::to_design(Point pixel) const {
+  if (scale <= 0.0) return {};
+  return {(pixel.x - origin.x) / scale, (pixel.y - origin.y) / scale};
+}
+
+FitTransform fit_box(double width, double height, double design_width, double design_height) {
+  if (!(width > 0 && height > 0 && design_width > 0 && design_height > 0) ||
+      !std::isfinite(width) || !std::isfinite(height) ||
+      !std::isfinite(design_width) || !std::isfinite(design_height)) return {};
+  const double scale = std::min(width / design_width, height / design_height);
+  if (!std::isfinite(scale)) return {};
+  return {{(width - design_width * scale) * 0.5, (height - design_height * scale) * 0.5}, scale};
+}
+
 Point polar(Point center, double radius, double degrees) {
   const double radians = degrees * (std::numbers::pi / 180.0);
   return {center.x + radius * std::sin(radians), center.y - radius * std::cos(radians)};
@@ -55,7 +69,8 @@ void color(const Context& cr, const Gdk::RGBA& rgba, double opacity) {
 
 void line(const Context& cr, Point from, Point to, double width,
           const Gdk::RGBA& rgba, double opacity) {
-  if (!(width > 0.0) || !std::isfinite(width)) return;
+  if (!(width > 0.0) || !std::isfinite(width) || !std::isfinite(from.x) || !std::isfinite(from.y) ||
+      !std::isfinite(to.x) || !std::isfinite(to.y)) return;
   const DrawingPath path(cr);
   cr->save();
   color(cr, rgba, opacity);
@@ -67,6 +82,11 @@ void line(const Context& cr, Point from, Point to, double width,
   cr->restore();
 }
 
+void radial_tick(const Context& cr, Point center, double bearing, double outside, double inside,
+                 double width, const Gdk::RGBA& rgba) {
+  line(cr, polar(center, outside, bearing), polar(center, inside, bearing), width, rgba);
+}
+
 void arrow(const Context& cr, Point origin, double bearing, double length,
            const Gdk::RGBA& accent) {
   const auto tip = polar(origin, length, bearing);
@@ -76,7 +96,7 @@ void arrow(const Context& cr, Point origin, double bearing, double length,
 }
 
 void dot(const Context& cr, Point center, double radius, const Gdk::RGBA& rgba) {
-  if (!(radius > 0.0) || !std::isfinite(radius)) return;
+  if (!(radius > 0.0) || !std::isfinite(radius) || !std::isfinite(center.x) || !std::isfinite(center.y)) return;
   const DrawingPath path(cr);
   cr->save();
   color(cr, rgba);
@@ -86,7 +106,7 @@ void dot(const Context& cr, Point center, double radius, const Gdk::RGBA& rgba) 
 }
 
 void rounded_rect(const Context& cr, double x, double y, double width, double height, double radius) {
-  if (width <= 0.0 || height <= 0.0) return;
+  if (!(width > 0 && height > 0) || !std::isfinite(x + width) || !std::isfinite(y + height)) return;
   radius = std::isfinite(radius) ? std::clamp(radius, 0.0, std::min(width, height) / 2.0) : 0.0;
   if (radius == 0.0) {
     cr->rectangle(x, y, width, height);
@@ -201,7 +221,7 @@ std::string status_suffix(DataQuality status) {
 }
 
 std::string reading_text(const Reading<double>& reading, DataQuality status, int decimals, const char* unit) {
-  if (!reading.value) return quality_text(status);
+  if (!reading.value || status == DataQuality::invalid || status == DataQuality::unavailable) return quality_text(status);
   return number(*reading.value, decimals) + unit + status_suffix(status);
 }
 

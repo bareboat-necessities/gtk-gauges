@@ -134,8 +134,8 @@ void EnvironmentalGauge::set_reading(std::optional<double> reading) {
 }
 
 void EnvironmentalGauge::set_measurement(Reading<double> reading) {
-  reading_ = validate_reading(reading, [this](double value) { return valid_reading(metric_, value); });
-  data_changed();
+  if (replace_reading(reading_, validate_reading(reading, [this](double value) { return valid_reading(metric_, value); })))
+    data_changed();
 }
 
 bool EnvironmentalGauge::set_display_unit(EnvironmentalUnit unit) {
@@ -186,6 +186,7 @@ EnvironmentalChart::EnvironmentalChart(EnvironmentalMetric metric)
 bool EnvironmentalChart::set_display_unit(EnvironmentalUnit unit) {
   const auto conversion = unit_conversion(metric_, unit);
   if (!conversion) return false;
+  if (unit == unit_) return true;
   unit_ = unit;
   set_display_units(conversion->label);
   clear_vertical_range();
@@ -202,7 +203,7 @@ void EnvironmentalChart::set_tide_datum(std::string datum) {
 }
 
 void EnvironmentalChart::set_direction_reference(HeadingReference reference) {
-  if (metric_ == Metric::current_direction)
+  if (metric_ == Metric::current_direction && valid_heading_reference(reference))
     set_axis_reference(reference == HeadingReference::true_north ? "SET TRUE" : "SET MAG");
 }
 

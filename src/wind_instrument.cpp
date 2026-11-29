@@ -3,22 +3,14 @@
 
 #include <gtkmm/snapshot.h>
 #include <gtk/gtk.h>
-#include <glibmm/markup.h>
 
-#include <cstdio>
+#include <array>
 #include <utility>
 
 namespace gtk_gauges {
 namespace {
 
 bool valid_speed(double knots) { return std::isfinite(knots) && knots >= 0; }
-
-std::string wind_text(const Reading<double>& reading, DataQuality status, int decimals, const char* unit) {
-  if (!reading.value) return quality_text(status);
-  auto text = drawing::number(*reading.value, decimals) + unit;
-  if (status != DataQuality::valid) text += std::string(" ") + quality_text(status);
-  return text;
-}
 
 } // namespace
 
@@ -61,8 +53,7 @@ void WindAngleGauge::set_speed_kn(double knots) {
 }
 
 void WindAngleGauge::set_speed_reading(Reading<double> knots) {
-  speed_kn_ = validate_reading(knots, valid_speed);
-  data_changed();
+  if (replace_reading(speed_kn_, validate_reading(knots, valid_speed))) data_changed();
 }
 
 double WindAngleGauge::value_to_angle_rad(double value) const {
@@ -119,7 +110,6 @@ WindInstrumentPanel::WindInstrumentPanel() : Gtk::Box(Gtk::Orientation::VERTICAL
   speed_.set_vexpand(true);
   row->append(angle_);
   row->append(speed_);
-  readout_.set_xalign(0.5f);
   readout_.set_margin_top(6);
   readout_.set_margin_bottom(18);
   append(*row);
@@ -142,7 +132,9 @@ void WindInstrumentPanel::apply_theme(const SailTheme& theme) {
       {-60, -20, theme.accent_red}, {-20, 20, theme.accent_no_go}, {20, 60, theme.accent_green},
       {160, 180, theme.accent_no_go}, {-180, -160, theme.accent_no_go}
   });
-  update_readout(ReadingClock::now());
+  GaugeTheme palette;
+  palette.text = theme.gauge.style.text;
+  readout_.apply(palette);
   queue_draw();
 }
 
@@ -156,6 +148,7 @@ void WindInstrumentPanel::apply_theme(const GaugeTheme& theme) {
   apply_theme(sail);
   angle_.apply_theme(theme);
   speed_.apply_theme(theme);
+  readout_.apply(theme);
 }
 
 void WindInstrumentPanel::set_wind(double awa, double aws) {
@@ -166,38 +159,49 @@ void WindInstrumentPanel::set_wind_readings(Reading<double> angle, Reading<doubl
   angle_.set_angle_reading(angle);
   angle_.set_speed_reading(speed);
   speed_.set_reading(speed);
-  update_readout(ReadingClock::now());
+  readout_.update();
 }
 
 void WindInstrumentPanel::set_stale_timeout(ReadingClock::duration timeout) {
-  stale_timeout_ = std::max(ReadingClock::duration::zero(), timeout);
-  angle_.set_stale_timeout(stale_timeout_);
-  speed_.set_stale_timeout(stale_timeout_);
+  angle_.set_stale_timeout(timeout);
+  speed_.set_stale_timeout(timeout);
+  readout_.set_stale_timeout(timeout);
+}
+
+void WindInstrumentPanel::set_refresh_scheduler(std::shared_ptr<RefreshScheduler> scheduler) {
+  for (GaugeWidget* gauge : std::array<GaugeWidget*, 3>{&angle_, &speed_, &readout_})
+    gauge->set_refresh_scheduler(scheduler);
+}
+
+void WindInstrumentPanel::set_refresh_intervals(ReadingClock::duration angle, ReadingClock::duration speed) {
+  angle_.set_refresh_interval(angle);
+  speed_.set_refresh_interval(speed);
+  readout_.set_refresh_interval(std::min(angle, speed));
 }
 
 void WindInstrumentPanel::refresh(ReadingClock::time_point now) {
   angle_.refresh(now);
   speed_.refresh(now);
-  update_readout(now);
+  readout_.refresh(now);
 }
 
-void WindInstrumentPanel::update_readout(ReadingClock::time_point now) {
+WindInstrumentPanel::Readout::Readout(const WindAngleGauge& angle, const WindSpeedGauge& speed)
+    : GaugeWidget(0, 18), angle_(angle), speed_(speed) {
+  set_accessible_name("Apparent wind");
+  set_draw_func(sigc::mem_fun(*this, &Readout::draw));
+}
+
+void WindInstrumentPanel::Readout::draw(const Context& cr, int width, int height) {
+  const RenderScope frame(*this);
   const auto& direction = angle_.reading();
   const auto& speed = speed_.reading();
-  const auto text = "AWA " + wind_text(direction, direction.quality_at(now, stale_timeout_), 0, "°") +
-                    "   |   AWS " + wind_text(speed, speed.quality_at(now, stale_timeout_), 1, " kn");
-  const auto& color = theme_.gauge.style.text;
-  const auto ink = [&] {
-    char code[8];
-    const auto channel = [](float value) {
-      return std::isfinite(value) ? static_cast<unsigned>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255)) : 0U;
-    };
-    std::snprintf(code, sizeof(code), "#%02x%02x%02x",
-                  channel(color.get_red()), channel(color.get_green()), channel(color.get_blue()));
-    return std::string(code);
-  }();
-  const auto markup = "<span foreground='" + ink + "'>" + Glib::Markup::escape_text(text).raw() + "</span>";
-  if (readout_.get_label().raw() != markup) readout_.set_markup(markup);
+  const auto a = quality(direction);
+  const auto s = quality(speed);
+  const auto text = "AWA " + drawing::reading_text(direction, a, 0, "°") +
+                    "   |   AWS " + drawing::reading_text(speed, s, 1, " kn");
+  drawing::label(cr, appearance(), text, {width * 0.5, height * 0.5}, 13,
+                 appearance().text, drawing::Align::center, false, std::max(0, width - 8));
+  set_accessible_readout(text, DataQuality::valid);
 }
 
 } // namespace gtk_gauges

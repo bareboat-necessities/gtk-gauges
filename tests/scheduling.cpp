@@ -15,6 +15,8 @@ public:
   mutable std::optional<double> painted;
   mutable DataQuality status = DataQuality::unavailable;
   mutable unsigned frames = 0;
+  int cache_side() const { return static_width(); }
+  int cache_pixels() const { return static_surface() ? static_surface()->get_width() : 0; }
 private:
   std::string readout_text(DataQuality quality) const override {
     ++frames;
@@ -95,6 +97,61 @@ void coordinate_dashboard() {
   second.set_refresh_scheduler({});
   CHECK(independent.use_count() == 1);
 }
+
+void settle_face() {
+  Gtk::Window window;
+  auto gauge = std::make_unique<Probe>();
+  auto scheduler = std::make_shared<RefreshScheduler>();
+  gauge->set_refresh_scheduler(scheduler);
+  window.set_child(*gauge);
+  window.set_default_size(260, 260);
+  window.present();
+  dispatch_until([&] { return gauge->cache_side() == 260; });
+  if (g_getenv("GTK_GAUGES_EXPECT_HIDPI")) CHECK(gauge->get_scale_factor() >= 2);
+  CHECK(gauge->cache_pixels() == 260 * gauge->get_scale_factor());
+  window.set_default_size(274, 274);
+  dispatch_until([&] { return gauge->get_width() == 274 && scheduler->pending_count() == 1; });
+  CHECK(gauge->cache_side() == 260);
+  window.set_default_size(280, 280);
+  dispatch_until([&] { return gauge->get_width() == 280 && gauge->cache_side() == 280; });
+  CHECK(gauge->cache_pixels() == 280 * gauge->get_scale_factor());
+  CHECK(scheduler->pending_count() == 0);
+  window.set_default_size(290, 290);
+  dispatch_until([&] { return gauge->get_width() == 290 && scheduler->pending_count() == 1; });
+  GaugeTheme theme;
+  theme.face = Gdk::RGBA("#123456");
+  gauge->apply_theme(theme);
+  dispatch_until([&] { return gauge->cache_side() == 290; });
+  CHECK(scheduler->pending_count() == 0);
+  window.set_default_size(298, 298);
+  dispatch_until([&] { return gauge->get_width() == 298 && scheduler->pending_count() == 1; });
+  gauge.reset();
+  CHECK(scheduler->pending_count() == 0);
+}
+
+void expire_forecast_without_updates() {
+  using Chart = TimeSeriesChart;
+  Gtk::Window window;
+  Chart chart({"TIDE", " m"});
+  auto scheduler = std::make_shared<RefreshScheduler>();
+  chart.set_refresh_scheduler(scheduler);
+  chart.set_window(1h);
+  chart.set_future_window(12h);
+  const auto now = std::chrono::time_point_cast<Chart::WallTime::duration>(std::chrono::system_clock::now());
+  CHECK(chart.append_observation(now - 5min, 4));
+  CHECK(chart.set_predictions({now + 180ms, now + 480ms}, {{now + 180ms, 5}, {now + 2h, 6}}));
+  CHECK(!chart.has_active_forecast());
+  window.set_child(chart);
+  window.present();
+  dispatch_until([&] { return scheduler->wakeup_count() >= 1 && chart.has_active_forecast(); });
+  dispatch_until([&] { return scheduler->wakeup_count() >= 2 && !chart.has_active_forecast(); });
+  CHECK(chart.sample_count() == 1);
+
+  chart.advance_display_time(now);
+  chart.set_return_to_live_after(80ms);
+  CHECK(chart.zoom_view(2.0) && !chart.following_clock());
+  dispatch_until([&] { return chart.following_clock() && scheduler->wakeup_count() >= 3; });
+}
 #endif
 
 } // namespace
@@ -105,5 +162,7 @@ int main() {
   deliver_final_measurement();
 #ifndef GTK_GAUGES_BASELINE_PROBE
   coordinate_dashboard();
+  settle_face();
+  expire_forecast_without_updates();
 #endif
 }

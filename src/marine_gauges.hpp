@@ -35,6 +35,10 @@ private:
 
 enum class HeadingReference { true_north, magnetic_north };
 
+inline bool valid_heading_reference(HeadingReference reference) {
+  return reference == HeadingReference::true_north || reference == HeadingReference::magnetic_north;
+}
+
 class CompassGauge final : public MarineGauge {
 public:
   CompassGauge();

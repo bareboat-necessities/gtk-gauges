@@ -192,6 +192,101 @@ void charts() {
   Snapshot(current, 420, 200);
 }
 
+void chart_clocks_and_inspection() {
+  using Chart = TimeSeriesChart;
+  using Mode = Chart::ClockMode;
+  auto steady = Chart::TimePoint{} + 10h;
+  auto wall = Chart::WallTime{} + 100000h;
+  const auto issued = wall;
+  Chart chart({"TIDE", " m"});
+  chart.set_clock_sources({[&] { return steady; }, [&] { return wall; }});
+  chart.set_window(2h);
+  chart.set_history_retention(6h);
+  chart.set_future_window(22h);
+  CHECK(chart.set_predictions({issued, issued + 2h}, {{issued, 4}, {issued + 6h, 10}}));
+  CHECK(chart.has_active_forecast());
+  CHECK(chart.append_observation(issued - 10min, 2));
+  CHECK(chart.append_observation(issued - 20min, 1));
+  CHECK(chart.append_observation(issued - 15min, std::nullopt));
+  CHECK(chart.sample_count() == 3);
+  CHECK(!chart.inspect_at(issued - 16min));
+  CHECK(chart.inspect_at(issued - 20min)->value == 1);
+  const auto before = Snapshot(chart, 420, 200).hash();
+  wall += 15min;
+  CHECK(chart.absolute_display_time() == wall);
+  CHECK(Snapshot(chart, 420, 200).hash() != before);
+  const auto predicted = chart.inspect_at(issued + 1h);
+  CHECK(predicted && predicted->predicted && predicted->interpolated && predicted->value == 5);
+  CHECK(chart.inspect_at(issued + 6h)->interpolated == false);
+  CHECK(chart.set_predictions({issued + 1h, issued + 3h}, {{issued + 1h, 20}, {issued + 5h, 21}}));
+  CHECK(chart.inspect_at(issued + 1h)->value == 5);
+  wall = issued + 1h;
+  CHECK(chart.inspect_at(issued + 5h)->value == 21);
+  CHECK(!chart.set_predictions({issued, issued + 2h}, {{issued, 0}}));
+  wall = issued + 3h;
+  CHECK(!chart.has_active_forecast() && !chart.inspect_at(issued + 4h));
+  wall = issued - 1min;
+  CHECK(!chart.has_active_forecast());
+  wall = issued + 1min;
+  CHECK(chart.has_active_forecast());
+  CHECK(!chart.append_sample(steady, 11));
+
+  chart.set_clock_mode(Mode::manual);
+  CHECK(chart.advance_display_time(issued - 10min));
+  wall += 48h;
+  CHECK(chart.absolute_display_time() == issued - 10min);
+  CHECK(!chart.advance_display_time(issued - 11min));
+  chart.set_clock_mode(Mode::replay);
+  CHECK(chart.seek(issued - 20min));
+  CHECK(chart.resume_replay(30));
+  steady += 20s;
+  CHECK(chart.absolute_display_time() == issued - 10min);
+  chart.pause_replay();
+  steady += 1h;
+  CHECK(chart.absolute_display_time() == issued - 10min);
+  CHECK(chart.seek(issued + 10h) && !chart.inspect_at(issued + 10h));
+  CHECK(chart.seek(issued - 20min) && chart.inspect_at(issued - 20min));
+  CHECK(chart.sample_count() == 3);
+  CHECK(!chart.seek(steady));
+
+  chart.set_interaction_enabled(true);
+  CHECK(chart.zoom_view(8) && !chart.following_clock());
+  CHECK(chart.zoom_view(1000));
+  CHECK(!chart.zoom_view(2) && !chart.zoom_view(nan));
+  for (int i = 0; i < 200 && chart.pan_view(-1); ++i) {}
+  CHECK(!chart.pan_view(-1));
+  chart.reset_view();
+  CHECK(chart.following_clock());
+  chart.set_interaction_enabled(false);
+
+  Chart monotonic({"INS", " m"});
+  monotonic.set_clock_sources({[&] { return steady; }, {}});
+  CHECK(monotonic.append_sample(steady - 1s, 3));
+  CHECK(monotonic.monotonic_display_time() == steady);
+  steady += 1s;
+  CHECK(monotonic.monotonic_display_time() == steady);
+  CHECK(monotonic.append_sample(steady, 3));
+  const auto nearest = monotonic.inspect_at(steady - 1s);
+  CHECK(nearest && !nearest->predicted && !nearest->interpolated);
+  CHECK(std::get<Chart::TimePoint>(nearest->time) == steady - 2s);
+
+  Chart bearing({"SET", "°", 1, 0, Chart::Scale::bearing_degrees});
+  CHECK(bearing.advance_display_time(issued));
+  CHECK(bearing.set_predictions({issued, issued + 3h}, {{issued, 359}, {issued + 2h, 1},
+      {issued + 3h, std::nullopt}, {issued + 4h, 343}}));
+  CHECK(bearing.inspect_at(issued + 1h)->value == 0);
+  CHECK(!bearing.inspect_at(issued + 150min));
+  CHECK(!bearing.inspect_at(issued + 3h));
+
+  EnvironmentalChart tide(EnvironmentalMetric::tide_elevation);
+  CHECK(tide.advance_display_time(issued));
+  for (int i = 0; i < 100; ++i) CHECK(tide.append_observation(issued - 100s + i * 1s, i));
+  CHECK(tide.inspect_at(issued - 1s)->value == 99);
+  CHECK(tide.set_display_unit(EnvironmentalUnit::feet));
+  CHECK(std::abs(tide.inspect_at(issued - 1s)->value - 99 / 0.3048) < 1e-10);
+  Snapshot(tide, 420, 200);
+}
+
 void forecast_viewport() {
   const auto now = TimeSeriesChart::WallTime{} + 10000h;
   GaugeTheme test_palette;
@@ -387,6 +482,7 @@ int main() {
   CHECK(app->register_application());
   circular();
   charts();
+  chart_clocks_and_inspection();
   forecast_viewport();
   check_horizon();
   render_matrix();
