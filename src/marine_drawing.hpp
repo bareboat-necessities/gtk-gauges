@@ -1,12 +1,11 @@
 #pragma once
 
 #include <cairomm/context.h>
-#include <gdkmm/rgba.h>
+#include "theme.hpp"
+#include "measurement.hpp"
 
 #include <optional>
 #include <string>
-
-namespace gtk_gauges { struct MarineTheme; }
 
 namespace gtk_gauges::drawing {
 
@@ -30,8 +29,13 @@ void rounded_rect(const Context& cr, double x, double y, double width, double he
 void label(const Context& cr, const MarineTheme& theme, const std::string& text, Point at, double size,
            const Gdk::RGBA& rgba, Align align = Align::center, bool bold = false,
            double max_width = 0.0);
+double font_scale(const GaugeTheme& theme);
+void baseline_label(const Context& cr, const std::string& text, Point at, double size,
+                    const Gdk::RGBA& ink, double max_width, bool centered_vertically = false,
+                    const char* family = "Sans", bool bold = false);
 std::optional<double> finite(std::optional<double> value);
-std::optional<double> percent(std::optional<double> value);
 std::string number(double value, int decimals = 0);
+std::string reading_text(const Reading<double>& reading, DataQuality quality, int decimals, const char* unit);
+std::string status_suffix(DataQuality quality);
 
 } // namespace gtk_gauges::drawing

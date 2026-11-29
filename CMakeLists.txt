@@ -11,6 +11,7 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTK_GAUGES_GTKMM REQUIRED IMPORTED_TARGET gtkmm-4.0)
 
 add_library(gtk_gauges STATIC
+  src/gauge_widget.cpp
   src/circular_gauge.cpp
   src/wind_instrument.cpp
   src/marine_drawing.cpp
@@ -61,6 +62,9 @@ configure_package_config_file(
 install(TARGETS gtk_gauges EXPORT gtk_gaugesTargets)
 install(FILES
   src/gtk_gauges.hpp
+  src/gauge_widget.hpp
+  src/measurement.hpp
+  src/theme.hpp
   src/circular_gauge.hpp
   src/wind_instrument.hpp
   src/marine_gauges.hpp
