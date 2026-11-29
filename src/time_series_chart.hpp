@@ -173,6 +173,7 @@ private:
   void build_forecast_index(Forecast& forecast);
   bool accepts_domain(Domain domain) const;
   bool append(Domain domain, TimePoint time, Reading<double> reading);
+  bool backfill(TimePoint time, Reading<double> reading);
   bool advance(Domain domain, TimePoint now);
   bool seek(Domain domain, TimePoint time);
   TimePoint monotonic_now() const;

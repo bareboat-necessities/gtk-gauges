@@ -175,8 +175,7 @@ bool TimeSeriesChart::append(Domain domain, TimePoint time, Reading<double> read
   if (!samples_.empty() && time < samples_.back().time) {
     if (domain != Domain::absolute || elapsed(samples_.back().time, time) > retention_.value_or(window_).count() ||
         (samples_.size() == capacity_ && time < samples_.front().time)) return false;
-    const Observation observation{WallTime(time.time_since_epoch()), reading};
-    return append_observations(std::span(&observation, 1));
+    return backfill(time, reading);
   }
   const bool replace = !samples_.empty() && time == samples_.back().time;
   const auto preceding = samples_.size() - static_cast<std::size_t>(replace);
@@ -202,6 +201,48 @@ bool TimeSeriesChart::append(Domain domain, TimePoint time, Reading<double> read
     }
   }
   domain_ = domain;
+  trim();
+  data_changed();
+  return true;
+}
+
+bool TimeSeriesChart::backfill(TimePoint time, Reading<double> reading) {
+  if (retention_anchor_ && time <= retention_anchor_->time) return false;
+  const auto position = std::lower_bound(samples_.begin(), samples_.end(), time,
+      [](const Sample& sample, TimePoint instant) { return sample.time < instant; });
+  const auto* anchor = position != samples_.begin() ? &*std::prev(position)
+      : (retention_anchor_ ? &*retention_anchor_ : nullptr);
+  auto sample = make_sample(time, reading.value, anchor, reading.quality);
+  sample.received = reading.timestamp;
+
+  const auto insertion = static_cast<std::size_t>(position - samples_.begin());
+  const bool replace = position->time == time;
+  detail::TraceIndex index;
+  for (std::size_t i = 0; i < insertion; ++i) index.append(i, plot_value(samples_[i]));
+  index.append(insertion, plot_value(sample));
+
+  // Only the uninterrupted angular run after the edit can change. Stage its
+  // new values and the index before committing the insertion or replacement.
+  const auto start = insertion + static_cast<std::size_t>(replace);
+  const auto offset = static_cast<std::size_t>(!replace);
+  std::vector<double> tail;
+  auto i = start;
+  if (options_.scale == Scale::continuous_degrees) {
+    auto previous = sample;
+    for (; i < samples_.size() && samples_[i].plotted; ++i) {
+      auto next = samples_[i];
+      unwrap(next, &previous);
+      index.append(i + offset, plot_value(next));
+      tail.push_back(*next.plotted);
+      previous = next;
+    }
+  }
+  for (; i < samples_.size(); ++i) index.append(i + offset, plot_value(samples_[i]));
+
+  if (replace) *position = sample;
+  else samples_.insert(position, sample);
+  for (std::size_t j = 0; j < tail.size(); ++j) samples_[insertion + 1 + j].plotted = tail[j];
+  history_index_.swap(index);
   trim();
   data_changed();
   return true;
