@@ -659,6 +659,11 @@ int main(int argc, char** argv) {
   const auto* scale_env = g_getenv("GDK_SCALE");
   const auto scale = scale_env && std::string_view(scale_env) == "2" ? 2 : 1;
   Frame frame(scale);
+  if (mode == "--forecast") {
+    std::puts("workload                         CPU us    mean us     p50 us     p95 us     max us");
+    forecast_profile(frame);
+    return 0;
+  }
   if (mode == "--production") {
     std::puts("workload                         CPU us    mean us     p50 us     p95 us     max us");
     for (const int count : {10, 25, 50, 100}) mixed_dashboard(frame, count);

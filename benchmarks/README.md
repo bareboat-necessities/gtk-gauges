@@ -6,6 +6,7 @@ Use a native Release build with GTK4, gtkmm, Cairo, CMake, pkg-config, Xvfb, xau
 | --- | --- |
 | No flag or PNG filename | Original rendering suite, including 50/100/200 Hz INS, scalar and heave histories, zoom and pan, forecast replacement, yaw ingestion, resize and theme changes. Reports CPU, mean, median, p95 and maximum operation latency in microseconds. |
 | `--production` | Mixed 10/25/50/100-instrument snapshots with 200 Hz heave, 25 Hz navigation and 1 Hz environment. Includes 1k to 250k point scalar and bearing preparation, range queries, irregular headings, dense crossings, gaps, issue replacement, replay frames and forecast RSS. |
+| `--forecast` | Runs forecast CPU, frame and RSS measurements in isolation from the larger rendering workloads. |
 | `--mapped` | Mapped 10/25/50/100-dial dashboard workloads. Reports delivered paints and scheduler wakes, active CPU over 1.1 seconds, and drain/idle CPU over 650 ms. |
 | `--imports` | Backfill 100, 1,000 and 10,000 observations into a 250,000-sample history. Also imports 100,000 records into a chart seeded with 150,000. Measures individual, sorted batch and unsorted batch paths, with setup excluded. |
 | `--idle` | No history and one expired forecast, running replay at 120× so the baseline's idle wakeups can be counted over 2.2 seconds. Reports CPU, wakes and pending deadlines. |
@@ -32,6 +33,8 @@ xvfb-run -a -s "-screen 0 1920x1200x24" sh -c '
       /usr/bin/time -v ./build/gtk_gauges_benchmark --production
     done
   done
+  /tmp/gtk-gauges-baseline-benchmark --forecast
+  ./build/gtk_gauges_benchmark --forecast
   /tmp/gtk-gauges-baseline-benchmark --imports
   ./build/gtk_gauges_benchmark --imports
   /tmp/gtk-gauges-baseline-benchmark --idle
