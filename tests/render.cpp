@@ -296,7 +296,10 @@ void chart_clocks_and_inspection() {
   CHECK(bearing.advance_display_time(issued));
   CHECK(bearing.set_predictions({issued, issued + 3h}, {{issued, 359}, {issued + 2h, 1},
       {issued + 3h, std::nullopt}, {issued + 4h, 343}}));
-  CHECK(bearing.inspect_at(issued + 1h)->value == 0);
+  const auto interpolated_bearing = bearing.inspect_at(issued + 1h);
+  CHECK(interpolated_bearing && interpolated_bearing->value == 0 && interpolated_bearing->interpolated);
+  CHECK(interpolated_bearing->forecast_generated_at == Chart::Timestamp{issued} &&
+        interpolated_bearing->quality == DataQuality::estimated);
   CHECK(!bearing.inspect_at(issued + 150min));
   CHECK(!bearing.inspect_at(issued + 3h));
 
@@ -436,9 +439,10 @@ void batch_history_and_quality() {
   CHECK(quality.inspect_at(t - 4s)->received_at == received);
   CHECK(!quality.inspect_at(t - 3500ms) && !quality.inspect_at(t - 2s) && !quality.inspect_at(t - 1s));
   CHECK(quality.seek(t - 4500ms) && !quality.inspect_at(t - 4s));
-  quality.set_interaction_enabled(true);
+  auto interactive = std::make_unique<Chart>(Chart::Options{"INTERACTIVE", " m"});
+  interactive->set_interaction_enabled(true);
   GObject* retained_controller = nullptr;
-  auto* controllers = gtk_widget_observe_controllers(GTK_WIDGET(quality.gobj()));
+  auto* controllers = gtk_widget_observe_controllers(GTK_WIDGET(interactive->gobj()));
   for (guint i = 0; i < g_list_model_get_n_items(controllers); ++i) {
     auto* controller = G_OBJECT(g_list_model_get_item(controllers, i));
     if (GTK_IS_EVENT_CONTROLLER_MOTION(controller)) retained_controller = controller;
@@ -446,7 +450,7 @@ void batch_history_and_quality() {
   }
   g_object_unref(controllers);
   CHECK(retained_controller);
-  quality.set_interaction_enabled(false);
+  interactive.reset();
   g_signal_emit_by_name(retained_controller, "motion", 200.0, 100.0);
   g_object_unref(retained_controller);
 

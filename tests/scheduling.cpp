@@ -206,11 +206,14 @@ void chart_idle_deadlines() {
   const auto wakes = scheduler->wakeup_count();
   CHECK(wakes == 2);
 
+  const auto label_origin = ReadingClock::now();
+  chart.set_clock_sources({{}, [&] { return now + 119s + 650ms + (ReadingClock::now() - label_origin); }});
   chart.set_absolute_label_refresh(Chart::AbsoluteLabelRefresh::always);
   dispatch_until([&] { return scheduler->pending_count() == 1; });
+  dispatch_until([&] { return scheduler->wakeup_count() == wakes + 1; });
   chart.set_absolute_label_refresh(Chart::AbsoluteLabelRefresh::on_redraw);
   dispatch_until([&] { return scheduler->pending_count() == 0; });
-  CHECK(scheduler->wakeup_count() == wakes);
+  CHECK(scheduler->wakeup_count() == wakes + 1);
 
   chart.set_clock_mode(Chart::ClockMode::replay);
   CHECK(chart.seek(now + 61s));
@@ -218,7 +221,7 @@ void chart_idle_deadlines() {
   CHECK(scheduler->pending_count() == 0);
   chart.set_return_to_live_after(50ms);
   CHECK(chart.zoom_view(2.0));
-  dispatch_until([&] { return scheduler->wakeup_count() == wakes + 1 && chart.following_clock(); });
+  dispatch_until([&] { return scheduler->wakeup_count() == wakes + 2 && chart.following_clock(); });
   CHECK(scheduler->pending_count() == 0);
   CHECK(chart.advance_display_time(now + 61s));
   CHECK(chart.has_active_forecast() && scheduler->pending_count() == 0);
