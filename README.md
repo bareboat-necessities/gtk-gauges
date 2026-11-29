@@ -148,7 +148,7 @@ A single host-owned refresh callback can serve all gauges. No per-widget timer o
 GTK_A11Y=none xvfb-run -a -s "-screen 0 1920x1200x24" ctest --test-dir build --output-on-failure
 cmake -S . -B asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGTK_GAUGES_SANITIZE=ON
 cmake --build asan --parallel 2
-GTK_A11Y=none ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
+GTK_A11Y=none GDK_DISABLE=gl ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
   LSAN_OPTIONS=suppressions="$PWD/tests/lsan.supp" UBSAN_OPTIONS=halt_on_error=1 \
   xvfb-run -a -s "-screen 0 1920x1200x24" ctest --test-dir asan --output-on-failure
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGTK_GAUGES_BUILD_BENCHMARK=ON
