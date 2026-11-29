@@ -26,6 +26,8 @@ public:
     night.blue = Gdk::RGBA("#6cbbff");
     compass_.apply_theme(night);
     rudder_.set_limit_deg(35);
+    compass_.set_refresh_interval(std::chrono::milliseconds{80});
+    oil_.set_refresh_interval(std::chrono::milliseconds{160});
     oil_.set_stale_timeout(std::chrono::milliseconds{1500});
 
     add_gauge(compass_, 0, 0);
@@ -52,12 +54,14 @@ public:
 
 private:
   void add_gauge(Gtk::Widget& gauge, int column, int row) {
+    if (auto* instrument = dynamic_cast<gauges::GaugeWidget*>(&gauge)) instrument->set_refresh_scheduler(scheduler_);
     gauge.set_hexpand(true);
     gauge.set_vexpand(true);
     dashboard_.attach(gauge, column, row, 1, 1);
   }
 
   void add_engine_gauge(gauges::EngineGauge& gauge, int column) {
+    gauge.set_refresh_scheduler(scheduler_);
     auto* frame = Gtk::make_managed<Gtk::Frame>();
     frame->set_child(gauge);
     gauges::showcase::set_widget_css(*frame,
@@ -75,7 +79,6 @@ private:
     if (std::fmod(elapsed, 15.0) < 11.0) {
       oil_.set_reading(52.0 + 3.0 * std::sin(elapsed * 0.30));
     }
-    oil_.refresh();
     temperature_.set_reading(82.0 + 1.5 * std::sin(elapsed * 0.12));
 
     const auto local = Glib::DateTime::create_now_local();
@@ -93,6 +96,7 @@ private:
     return true;
   }
 
+  std::shared_ptr<gauges::RefreshScheduler> scheduler_ = std::make_shared<gauges::RefreshScheduler>();
   Gtk::Grid dashboard_;
   gauges::CompassGauge compass_;
   gauges::RudderGauge rudder_;

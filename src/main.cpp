@@ -19,6 +19,8 @@ public:
     theme.muted = Gdk::RGBA("#9fb0c3");
     theme.needle = Gdk::RGBA("#ff453a");
     panel_.apply_theme(theme);
+    panel_.set_refresh_scheduler(std::make_shared<gtk_gauges::RefreshScheduler>());
+    panel_.set_refresh_intervals(std::chrono::milliseconds{50}, std::chrono::milliseconds{90});
     panel_.set_stale_timeout(std::chrono::milliseconds{800});
 
     Glib::signal_timeout().connect(sigc::mem_fun(*this, &DemoWindow::on_tick), 50);
@@ -43,7 +45,6 @@ private:
     }
     auto speed = std::fmod(t, 20.0) < 18.0 ? Reading::measured(aws) : Reading{};
     panel_.set_wind_readings(direction_, speed);
-    panel_.refresh(now);
     return true;
   }
 
