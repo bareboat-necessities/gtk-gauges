@@ -8,6 +8,7 @@
 #include <deque>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -65,6 +66,12 @@ public:
   virtual bool append_sample(TimePoint time, std::optional<double> value);
   bool append_observation(WallTime time, std::optional<double> value);
   bool append_observation_reading(WallTime time, Reading<double> value);
+  struct Observation {
+    WallTime time;
+    Reading<double> reading;
+  };
+  // Last occurrence of a timestamp wins. Entries outside retention are discarded.
+  bool append_observations(std::span<const Observation> observations);
   void set_window(Seconds duration);
   void set_future_window(Seconds duration);
   // Retention defaults to the configured history window. A longer retention
@@ -105,6 +112,7 @@ public:
   struct ForecastIssue {
     WallTime generated_at;
     WallTime expires_at;
+    std::optional<WallTime> available_at = {};
   };
   enum class EventKind { high_tide, low_tide, current_maximum, current_minimum, slack_water };
   struct ForecastEvent {
@@ -114,6 +122,14 @@ public:
   };
   bool set_predictions(ForecastIssue issue, const std::vector<Prediction>& values,
                        const std::vector<ForecastEvent>& events = {});
+  struct ForecastRetention {
+    Seconds duration = std::chrono::days(7);
+    std::size_t max_issues = 32;
+    std::size_t sample_budget = 250000; // Predictions and event annotations combined.
+  };
+  bool set_forecast_retention(ForecastRetention retention);
+  std::size_t forecast_issue_count() const { return forecasts_.size(); }
+  std::size_t forecast_sample_count() const { return forecast_entries_; }
   void clear_forecast();
   bool has_active_forecast() const;
   std::size_t sample_count() const { return samples_.size(); }
@@ -137,6 +153,7 @@ private:
   };
   struct Forecast {
     TimePoint generated;
+    TimePoint available;
     std::optional<TimePoint> expires;
     std::vector<Sample> samples;
     std::vector<ForecastEvent> events;
@@ -151,6 +168,13 @@ private:
   bool advance(Domain domain, TimePoint now);
   bool seek(Domain domain, TimePoint time);
   TimePoint monotonic_now() const;
+  void store_forecast(Domain domain, Forecast forecast);
+  void prune_forecasts(TimePoint now);
+  struct Activation {
+    TimePoint time;
+    std::size_t index;
+  };
+  std::vector<Activation>::const_iterator next_activation(TimePoint now) const;
   const Forecast* forecast_at(TimePoint now) const;
   bool forecast_active(const Forecast* forecast, TimePoint now) const;
   void plan_clock_redraw(TimePoint now) const;
@@ -173,7 +197,8 @@ private:
   Sample make_sample(TimePoint time, std::optional<double> value, const Sample* anchor,
                      DataQuality quality = DataQuality::valid) const;
   const Sample* anchor_at(TimePoint time) const;
-  TimePoint display_now() const;
+  TimePoint display_now() const { return display_now(domain_); }
+  TimePoint display_now(Domain domain) const;
   void trim();
   void draw(const Context& cr) const override;
   void draw_static(const Context& cr) const override;
@@ -186,8 +211,11 @@ private:
   std::deque<Sample> samples_;
   std::optional<Sample> retention_anchor_;
   detail::TraceIndex history_index_;
-  std::optional<Forecast> forecast_;
-  std::optional<Forecast> previous_forecast_;
+  ForecastRetention forecast_retention_;
+  std::vector<std::unique_ptr<Forecast>> forecasts_;
+  std::vector<Activation> activations_;
+  std::optional<TimePoint> forecast_watermark_;
+  std::size_t forecast_entries_ = 0;
   std::optional<TimePoint> cursor_;
   TimePoint replay_origin_{};
   double replay_rate_ = 1.0;

@@ -230,7 +230,6 @@ void chart_clocks_and_inspection() {
   CHECK(chart.inspect_at(issued + 1h)->value == 5);
   wall = issued + 1h;
   CHECK(chart.inspect_at(issued + 5h)->value == 21);
-  CHECK(!chart.set_predictions({issued, issued + 2h}, {{issued, 0}}));
   wall = issued + 3h;
   CHECK(!chart.has_active_forecast() && !chart.inspect_at(issued + 4h));
   wall = issued - 1min;

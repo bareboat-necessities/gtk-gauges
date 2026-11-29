@@ -110,8 +110,7 @@ void TimeSeriesChart::build_forecast_index(Forecast& forecast) {
 
 void TimeSeriesChart::invalidate_display_projection() {
   rebuild_history_index();
-  if (forecast_) build_forecast_index(*forecast_);
-  if (previous_forecast_) build_forecast_index(*previous_forecast_);
+  for (auto& issue : forecasts_) build_forecast_index(*issue);
   queue_draw();
 }
 
@@ -228,8 +227,11 @@ bool TimeSeriesChart::set_forecast(TimePoint now, Seconds horizon,
                                    const std::vector<TimedValue>& values) {
   if (!accepts_domain(Domain::monotonic) || !valid_duration(horizon) || values.size() > max_samples)
     return false;
-  Forecast forecast{now, std::nullopt, {}, {}, {}};
-  forecast.samples.reserve(values.size());
+  Forecast forecast{now, now, std::nullopt, {}, {}, {}};
+  const auto retained = std::count_if(values.begin(), values.end(),
+      [&](const TimedValue& value) { return elapsed(value.time, now) <= horizon.count(); });
+  if (static_cast<std::size_t>(retained) > forecast_retention_.sample_budget) return false;
+  forecast.samples.reserve(retained);
   const Sample* anchor = anchor_at(now);
   std::optional<TimePoint> previous;
   for (const auto& value : values) {
@@ -239,11 +241,8 @@ bool TimeSeriesChart::set_forecast(TimePoint now, Seconds horizon,
     forecast.samples.push_back(make_sample(value.time, value.value, anchor));
     anchor = &forecast.samples.back();
   }
+  store_forecast(Domain::monotonic, std::move(forecast));
   future_window_ = horizon;
-  previous_forecast_.reset();
-  build_forecast_index(forecast);
-  forecast_ = std::move(forecast);
-  domain_ = Domain::monotonic;
   data_changed();
   return true;
 }
@@ -251,10 +250,11 @@ bool TimeSeriesChart::set_forecast(TimePoint now, Seconds horizon,
 bool TimeSeriesChart::set_predictions(ForecastIssue issue, const std::vector<Prediction>& values,
                                       const std::vector<ForecastEvent>& events) {
   if (!accepts_domain(Domain::absolute) || issue.generated_at >= issue.expires_at ||
-      values.size() > max_samples || events.size() > max_samples) return false;
+      values.size() > forecast_retention_.sample_budget ||
+      events.size() > forecast_retention_.sample_budget - values.size()) return false;
   const TimePoint generation(issue.generated_at.time_since_epoch());
-  if (forecast_ && generation < forecast_->generated) return false;
-  Forecast forecast{generation, TimePoint(issue.expires_at.time_since_epoch()), {}, {}, {}};
+  const TimePoint available(std::max(issue.generated_at, issue.available_at.value_or(issue.generated_at)).time_since_epoch());
+  Forecast forecast{generation, available, TimePoint(issue.expires_at.time_since_epoch()), {}, {}, {}};
   forecast.samples.reserve(values.size());
   const auto* anchor = anchor_at(generation);
   for (const auto& value : values) {
@@ -272,21 +272,84 @@ bool TimeSeriesChart::set_predictions(ForecastIssue issue, const std::vector<Pre
   forecast.events = events;
   std::stable_sort(forecast.events.begin(), forecast.events.end(),
       [](const ForecastEvent& a, const ForecastEvent& b) { return a.valid_at < b.valid_at; });
-  if (future_window_ == Seconds::zero() && !forecast.samples.empty())
-    future_window_ = Seconds(std::max(0.0, elapsed(forecast.samples.back().time, generation)));
+  const auto horizon = forecast.samples.empty() ? Seconds::zero()
+      : Seconds(elapsed(forecast.samples.back().time, generation));
+  store_forecast(Domain::absolute, std::move(forecast));
+  if (future_window_ == Seconds::zero()) future_window_ = horizon;
+  data_changed();
+  return true;
+}
+
+void TimeSeriesChart::store_forecast(Domain domain, Forecast forecast) {
+  const auto now = display_now(domain);
+  const auto generation = forecast.generated;
   build_forecast_index(forecast);
+  auto replacement = std::make_unique<Forecast>(std::move(forecast));
+  // Reserve before mutation so allocation failure cannot leave stale activation indexes.
+  // Locate by generation only after reserve, which may invalidate iterators.
+  forecasts_.reserve(std::max(forecasts_.size() + 1, forecast_retention_.max_issues + 1));
+  activations_.reserve(forecasts_.capacity());
+  const auto issue = std::lower_bound(forecasts_.begin(), forecasts_.end(), generation,
+      [](const auto& value, TimePoint time) { return value->generated < time; });
+  if (issue != forecasts_.end() && (*issue)->generated == generation) *issue = std::move(replacement);
+  else forecasts_.insert(issue, std::move(replacement));
+  domain_ = domain;
+  prune_forecasts(now);
+}
+
+void TimeSeriesChart::prune_forecasts(TimePoint now) {
+  std::optional<TimePoint> current;
+  for (const auto& issue : forecasts_) {
+    if (issue->available > now) continue;
+    current = issue->generated;
+    if (!forecast_watermark_ || issue->available > *forecast_watermark_) forecast_watermark_ = issue->available;
+  }
+  if (forecast_watermark_) {
+    std::erase_if(forecasts_, [&](const auto& issue) {
+      return issue->generated != current && issue->available <= now &&
+          elapsed(*forecast_watermark_, issue->available) > forecast_retention_.duration.count();
+    });
+  }
+  const auto entries = [](const auto& issue) { return issue->samples.size() + issue->events.size(); };
+  forecast_entries_ = 0;
+  for (const auto& issue : forecasts_) forecast_entries_ += entries(issue);
+  std::size_t remove = 0;
+  while (forecasts_.size() - remove > forecast_retention_.max_issues ||
+         forecast_entries_ > forecast_retention_.sample_budget) {
+    forecast_entries_ -= entries(forecasts_[remove++]);
+  }
+  forecasts_.erase(forecasts_.begin(), forecasts_.begin() + remove);
+
+  activations_.clear();
+  for (std::size_t i = 0; i < forecasts_.size(); ++i)
+    activations_.push_back({forecasts_[i]->available, i});
+  std::sort(activations_.begin(), activations_.end(), [](const Activation& a, const Activation& b) {
+    return a.time != b.time ? a.time < b.time : a.index > b.index;
+  });
+  // Keep only transitions to a strictly newer generation.
+  auto last = activations_.begin();
+  for (const auto& activation : activations_) {
+    if (last == activations_.begin() || activation.index > std::prev(last)->index)
+      *last++ = activation;
+  }
+  activations_.erase(last, activations_.end());
+}
+
+bool TimeSeriesChart::set_forecast_retention(ForecastRetention retention) {
+  if (!valid_duration(retention.duration) || retention.max_issues == 0 || retention.max_issues > 512 ||
+      retention.sample_budget == 0 || retention.sample_budget > max_samples) return false;
   const auto now = display_now();
-  if (forecast_ && generation > forecast_->generated && forecast_at(now) == &*forecast_)
-    previous_forecast_ = std::move(forecast_);
-  forecast_ = std::move(forecast);
-  domain_ = Domain::absolute;
+  forecast_retention_ = retention;
+  prune_forecasts(now);
   data_changed();
   return true;
 }
 
 void TimeSeriesChart::clear_forecast() {
-  forecast_.reset();
-  previous_forecast_.reset();
+  forecasts_.clear();
+  activations_.clear();
+  forecast_watermark_.reset();
+  forecast_entries_ = 0;
   data_changed();
 }
 
@@ -424,14 +487,14 @@ void TimeSeriesChart::pause_replay() {
   data_changed();
 }
 
-TimePoint TimeSeriesChart::display_now() const {
+TimePoint TimeSeriesChart::display_now(Domain domain) const {
   if (clock_mode_ != ClockMode::live) {
     const auto cursor = cursor_.value_or(TimePoint{});
     return replay_running_
         ? shifted(cursor, std::max(0.0, elapsed(monotonic_now(), replay_origin_)) * replay_rate_)
         : cursor;
   }
-  if (domain_ == Domain::absolute) {
+  if (domain == Domain::absolute) {
     const auto now = sources_.absolute ? sources_.absolute()
         : std::chrono::time_point_cast<WallTime::duration>(std::chrono::system_clock::now());
     return TimePoint(now.time_since_epoch());
@@ -439,14 +502,18 @@ TimePoint TimeSeriesChart::display_now() const {
   return monotonic_now();
 }
 
+std::vector<TimeSeriesChart::Activation>::const_iterator TimeSeriesChart::next_activation(TimePoint now) const {
+  return std::upper_bound(activations_.begin(), activations_.end(), now,
+      [](TimePoint time, const Activation& activation) { return time < activation.time; });
+}
+
 const TimeSeriesChart::Forecast* TimeSeriesChart::forecast_at(TimePoint now) const {
-  if (!forecast_) return nullptr;
-  if (now >= forecast_->generated || !previous_forecast_) return &*forecast_;
-  return &*previous_forecast_;
+  const auto next = next_activation(now);
+  return next == activations_.begin() ? nullptr : forecasts_[std::prev(next)->index].get();
 }
 
 bool TimeSeriesChart::forecast_active(const Forecast* forecast, TimePoint now) const {
-  return forecast && !forecast->samples.empty() && now >= forecast->generated &&
+  return forecast && !forecast->samples.empty() && now >= forecast->available &&
       (!forecast->expires || now < *forecast->expires) && now <= forecast->samples.back().time;
 }
 
@@ -462,9 +529,10 @@ void TimeSeriesChart::plan_clock_redraw(TimePoint now) const {
   const auto rate = replay_running_ ? replay_rate_ : 1.0;
   const bool has_history = !samples_.empty() && now >= samples_.front().time &&
       elapsed(now, samples_.back().time) <= window_.count();
-  const bool has_issue = forecast_ && future_window_ > Seconds::zero();
+  const bool has_issue = !forecasts_.empty() && future_window_ > Seconds::zero();
   const bool active = has_issue && forecast_active(forecast_at(now), now);
-  const bool future_issue = has_issue && now < forecast_->generated;
+  const auto upcoming = next_activation(now);
+  const bool future_issue = has_issue && upcoming != activations_.end();
   const bool future_sample = !samples_.empty() && now < samples_.front().time;
   const bool absolute_axis = domain_ == Domain::absolute && future_window_ > Seconds::zero();
   if (!has_history && !has_issue && !future_sample && !absolute_axis) return;
@@ -478,7 +546,7 @@ void TimeSeriesChart::plan_clock_redraw(TimePoint now) const {
   const auto boundary = [&](TimePoint time) {
     if (time > now) delay = std::min(delay, elapsed(time, now) / rate);
   };
-  if (has_issue) boundary(forecast_->generated);
+  if (future_issue) boundary(upcoming->time);
   if (future_sample) boundary(samples_.front().time);
   if (const auto* issue = forecast_at(now)) {
     if (issue->expires) boundary(*issue->expires);
@@ -592,7 +660,7 @@ void TimeSeriesChart::draw(const Context& cr) const {
   if (latest_value && fixed_range_ && (*latest_value < fixed_range_->first || *latest_value > fixed_range_->second))
     readout += " LIMIT";
 
-  label(cr, s, forecast && !options_.forecast_title.empty() ? options_.forecast_title : options_.title,
+  label(cr, s, !forecasts_.empty() && !options_.forecast_title.empty() ? options_.forecast_title : options_.title,
         {16, 22}, 14, s.text, Align::left, true, 245);
   label(cr, s, readout, {404, 22}, 17, status == DataQuality::valid ? accent : quality_color(s, status),
         Align::right, true, 131);
@@ -699,7 +767,7 @@ void TimeSeriesChart::draw(const Context& cr) const {
     label(cr, s, time_label(view.last), {right, 178}, 10, s.muted, Align::right);
     const char* legend = "NO FORECAST";
     if (active) legend = "MEASURED / FORECAST (DASHED)";
-    else if (forecast && now < forecast->generated) legend = "FORECAST NOT YET VALID";
+    else if (!forecast && next_activation(now) != activations_.end()) legend = "FORECAST NOT YET VALID";
     else if (forecast && !forecast->samples.empty()) legend = "FORECAST EXPIRED";
     label(cr, s, reference_.empty() ? legend : reference_ + " · " + legend,
           {std::midpoint(left, right), 192}, 9, s.muted, Align::center, false, right - left);
