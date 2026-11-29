@@ -34,6 +34,12 @@ public:
     add_page(weather_, "weather", "Weather");
     add_page(light_, "light", "Light & sky");
     add_page(water_, "water", "Water");
+    for (auto* button = navigation_.get_first_child(); button; button = button->get_next_sibling()) {
+      gauges::showcase::set_widget_css(*button, R"(
+        button { background: #12171c; color: #a9b7c5; border-color: #343e49; box-shadow: none; }
+        button:checked { background: #20384b; color: #f1f5f9; border-color: #38a9fa; }
+      )");
+    }
 
     attach(weather_, air_, 0, 0);
     attach(weather_, pressure_, 1, 0);

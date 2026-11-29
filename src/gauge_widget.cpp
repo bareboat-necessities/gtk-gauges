@@ -17,8 +17,10 @@ void GaugeWidget::set_accessible_name(const std::string& name) {
 }
 
 void GaugeWidget::set_accessible_readout(const std::string& value, DataQuality status) const {
-  auto description = Glib::ustring(value).make_valid();
-  if (status != DataQuality::valid) {
+  std::string description = Glib::ustring(value).make_valid().raw();
+  if (status == DataQuality::unavailable) {
+    description = "Unavailable";
+  } else if (status != DataQuality::valid && !description.ends_with(quality_text(status))) {
     if (!description.empty()) description += " ";
     description += quality_text(status);
   }

@@ -394,7 +394,7 @@ void TimeSeriesChart::draw(const Context& cr) const {
   }
 
   const bool local = domain_ == Domain::absolute && forecast_layout;
-  const bool dates = std::max(horizon, window_.count()) >= 86400;
+  const bool dates = horizon >= 86400.0 - window_.count();
   label(cr, s, local ? local_label(now, -window_.count(), dates) : "−" + relative_label(window_.count()),
         {left, 178}, 10, s.muted, Align::left);
   if (forecast_layout) {
@@ -476,7 +476,8 @@ void TimeSeriesChart::draw(const Context& cr) const {
     cairo_set_dash(cr->cobj(), dashes, 2, 0);
     draw_trace(forecast_begin, forecast_end, s.forecast);
     cairo_set_dash(cr->cobj(), nullptr, 0, 0);
-    double last_label = now_x - 52;
+    double last_peak = now_x - 52;
+    double last_trough = now_x - 52;
     const auto events = std::lower_bound(forecast_->events.begin(), forecast_->events.end(), now,
         [](const ForecastEvent& event, TimePoint time) { return TimePoint(event.valid_at.time_since_epoch()) < time; });
     for (auto event = events; event != forecast_->events.end(); ++event) {
@@ -486,6 +487,8 @@ void TimeSeriesChart::draw(const Context& cr) const {
       if (!value) continue;
       const double x = to_x(time), y = to_y(*value);
       dot(cr, {x, y}, 2.7, s.amber);
+      const bool peak = event->kind == EventKind::high_tide || event->kind == EventKind::current_maximum;
+      double& last_label = peak ? last_peak : last_trough;
       if (x - last_label >= 52) {
         label(cr, s, event_text(event->kind), {std::clamp(x, left + 24, right - 24),
               y < top + 17 ? y + 10 : y - 9}, 9, s.text, Align::center, true, 45);

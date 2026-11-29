@@ -197,7 +197,7 @@ void WindInstrumentPanel::update_readout(ReadingClock::time_point now) {
     return std::string(code);
   }();
   const auto markup = "<span foreground='" + ink + "'>" + Glib::Markup::escape_text(text).raw() + "</span>";
-  if (readout_.get_label() != markup) readout_.set_markup(markup);
+  if (readout_.get_label().raw() != markup) readout_.set_markup(markup);
 }
 
 } // namespace gtk_gauges
