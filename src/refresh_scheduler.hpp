@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <glib.h>
 
 #include "measurement.hpp"
 
@@ -14,6 +15,8 @@ class GaugeWidget;
 class RefreshScheduler {
 public:
   RefreshScheduler();
+  // The context is retained. Iterate it on the same GTK UI thread.
+  explicit RefreshScheduler(GMainContext* context);
   ~RefreshScheduler();
   RefreshScheduler(const RefreshScheduler&) = delete;
   RefreshScheduler& operator=(const RefreshScheduler&) = delete;
@@ -26,7 +29,7 @@ private:
   void update(GaugeWidget& widget, std::optional<ReadingClock::time_point> deadline);
 
   struct State;
-  std::unique_ptr<State> state_;
+  std::shared_ptr<State> state_;
 };
 
 } // namespace gtk_gauges

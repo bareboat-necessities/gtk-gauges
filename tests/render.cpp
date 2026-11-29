@@ -9,6 +9,9 @@
 #include <chrono>
 #include <cstdint>
 #include <limits>
+#include <map>
+#include <random>
+#include <stdexcept>
 #include <optional>
 #include <vector>
 
@@ -230,7 +233,6 @@ void chart_clocks_and_inspection() {
   CHECK(chart.inspect_at(issued + 1h)->value == 5);
   wall = issued + 1h;
   CHECK(chart.inspect_at(issued + 5h)->value == 21);
-  CHECK(!chart.set_predictions({issued, issued + 2h}, {{issued, 0}}));
   wall = issued + 3h;
   CHECK(!chart.has_active_forecast() && !chart.inspect_at(issued + 4h));
   wall = issued - 1min;
@@ -294,7 +296,10 @@ void chart_clocks_and_inspection() {
   CHECK(bearing.advance_display_time(issued));
   CHECK(bearing.set_predictions({issued, issued + 3h}, {{issued, 359}, {issued + 2h, 1},
       {issued + 3h, std::nullopt}, {issued + 4h, 343}}));
-  CHECK(bearing.inspect_at(issued + 1h)->value == 0);
+  const auto interpolated_bearing = bearing.inspect_at(issued + 1h);
+  CHECK(interpolated_bearing && interpolated_bearing->value == 0 && interpolated_bearing->interpolated);
+  CHECK(interpolated_bearing->forecast_generated_at == Chart::Timestamp{issued} &&
+        interpolated_bearing->quality == DataQuality::estimated);
   CHECK(!bearing.inspect_at(issued + 150min));
   CHECK(!bearing.inspect_at(issued + 3h));
 
@@ -305,6 +310,248 @@ void chart_clocks_and_inspection() {
   CHECK(tide.set_display_unit(EnvironmentalUnit::feet));
   CHECK(std::abs(tide.inspect_at(issued - 1s)->value - 99 / 0.3048) < 1e-10);
   Snapshot(tide, 420, 200);
+}
+
+void forecast_issue_history() {
+  using Chart = TimeSeriesChart;
+  const auto t = Chart::WallTime{} + 10000h;
+  const auto target = t + 9h;
+  EnvironmentalChart chart(EnvironmentalMetric::tide_elevation);
+  chart.set_clock_mode(Chart::ClockMode::replay);
+  CHECK(chart.seek(t - 1h));
+  CHECK(chart.set_predictions({t, t + 10h}, {{target, 1}}));
+  CHECK(chart.set_predictions({t + 2h, t + 10h, t + 3h}, {{target, 2}}));
+  CHECK(chart.set_predictions({t + 4h, t + 5h}, {{target, 3}}));
+  CHECK(chart.set_predictions({t + 1h, t + 10h, t + 7h}, {{target, 99}}));
+  CHECK(chart.forecast_issue_count() == 4 && chart.sample_count() == 0);
+  CHECK(!chart.inspect_at(target));
+  const auto check_at = [&](Chart::WallTime now, double value, Chart::WallTime generated,
+                            Chart::WallTime available) {
+    CHECK(chart.seek(now));
+    const auto result = chart.inspect_at(target);
+    CHECK(result && result->predicted && !result->interpolated && result->value == value);
+    CHECK(result->quality == DataQuality::estimated && !result->received_at);
+    CHECK(result->forecast_generated_at == Chart::Timestamp{generated});
+    CHECK(result->forecast_available_at == Chart::Timestamp{available});
+  };
+  check_at(t, 1, t, t);
+  check_at(t + 2h, 1, t, t);
+  check_at(t + 3h, 2, t + 2h, t + 3h);
+  check_at(t + 4h, 3, t + 4h, t + 4h);
+  CHECK(chart.seek(t + 5h) && !chart.has_active_forecast());
+  CHECK(chart.seek(t + 7h) && !chart.inspect_at(target));
+  CHECK(chart.set_predictions({t + 2h, t + 10h, t + 3h}, {{target, 20}},
+      {{target, 20, Chart::EventKind::high_tide}}));
+  CHECK(chart.forecast_issue_count() == 4 && chart.forecast_sample_count() == 5);
+  check_at(t + 3h, 20, t + 2h, t + 3h);
+  const auto annotated = Snapshot(chart, 420, 200).hash();
+  CHECK(chart.set_predictions({t + 2h, t + 10h, t + 3h}, {{target, 20}}));
+  CHECK(Snapshot(chart, 420, 200).hash() != annotated);
+  CHECK(chart.set_display_unit(EnvironmentalUnit::feet));
+  CHECK(std::abs(chart.inspect_at(target)->value - 20 / 0.3048) < 1e-10);
+  CHECK(chart.seek(t) && std::abs(chart.inspect_at(target)->value - 1 / 0.3048) < 1e-10);
+
+  CHECK(chart.set_forecast_retention({24h, 3, 3}));
+  CHECK(chart.forecast_issue_count() == 3 && chart.forecast_sample_count() == 3);
+  CHECK(!chart.inspect_at(target));
+  CHECK(chart.seek(t + 3h) && chart.inspect_at(target)->forecast_generated_at == Chart::Timestamp{t + 2h});
+  CHECK(chart.set_predictions({t + 6h, t + 10h}, {{target, std::nullopt}}));
+  CHECK(chart.forecast_issue_count() == 3);
+  CHECK(chart.seek(t + 8h) && !chart.inspect_at(target) && !chart.has_active_forecast());
+  CHECK(!chart.set_predictions({t + 8h, t + 11h},
+      {{t + 8h, 1}, {target, 2}, {t + 10h, 3}, {t + 11h, 4}}));
+  CHECK(chart.forecast_sample_count() == 3);
+  CHECK(chart.set_forecast_retention({1h, 3, 3}));
+  CHECK(chart.forecast_issue_count() == 1);
+  CHECK(chart.set_forecast_retention({24h, 3, 2}));
+  CHECK(chart.set_predictions({t + 8h, t + 11h}, {{target, 1}, {t + 10h, 2}}));
+  CHECK(chart.forecast_issue_count() == 1 && chart.forecast_sample_count() == 2);
+  chart.clear_forecast();
+  CHECK(chart.forecast_issue_count() == 0 && chart.forecast_sample_count() == 0 && !chart.inspect_at(target));
+  CHECK(chart.set_display_unit(EnvironmentalUnit::native));
+  CHECK(chart.set_forecast_retention({24h, 8, 8}));
+  CHECK(chart.set_predictions({t, t + 10h, t + 2h}, {{target, 22}}));
+  CHECK(chart.set_predictions({t, t + 10h, t + 1h}, {{target, 11}}));
+  CHECK(chart.seek(t) && !chart.inspect_at(target));
+  check_at(t + 1h, 11, t, t + 1h);
+  check_at(t + 2h, 22, t, t + 2h);
+  check_at(t + 1h, 11, t, t + 1h);
+
+  GaugeTheme event_theme;
+  event_theme.amber = Gdk::RGBA("#d40bd4");
+  chart.apply_theme(event_theme);
+  CHECK(chart.set_predictions({t + 3h, t + 10h}, {{target, std::nullopt}},
+      {{target, 1, Chart::EventKind::high_tide}}));
+  CHECK(chart.seek(t + 3h) && chart.has_active_forecast());
+  CHECK(!chart.inspect_at(target));
+  const Snapshot event_only(chart, 420, 200);
+  bool event_visible = false;
+  for (int y = 44; y < 160; ++y)
+    for (int x = 65; x < 398; ++x) event_visible |= event_only.pixel(x, y) == 0xffd40bd4;
+  CHECK(event_visible);
+  CHECK(chart.set_predictions({t + 3h, t + 10h}, {{target, std::nullopt}}));
+  CHECK(!chart.has_active_forecast());
+}
+
+void batch_history_and_quality() {
+  using Chart = TimeSeriesChart;
+  using Observation = Chart::Observation;
+  const auto t = Chart::WallTime{} + 10000h;
+  const auto received = Chart::TimePoint{} + 30s;
+  Chart chart({"YAW", "°", 5.0, 1, Chart::Scale::continuous_degrees});
+  Chart reference({"YAW", "°", 5.0, 1, Chart::Scale::continuous_degrees});
+  for (auto* view : {&chart, &reference}) {
+    view->set_window(10s);
+    view->set_history_retention(4s);
+    view->set_sample_capacity(900);
+    view->set_stale_timeout(5ms);
+    view->set_clock_mode(Chart::ClockMode::replay);
+    CHECK(view->seek(t + 10s));
+  }
+  std::map<Chart::WallTime, Number> expected;
+  for (auto i = 0; i < 1000; i += 2) {
+    const Number value{std::fmod(i * 23.5, 360.0), received, DataQuality::valid};
+    expected[t + i * 5ms] = value;
+    CHECK(chart.append_observation_reading(t + i * 5ms, value));
+  }
+  std::mt19937 random(637);
+  std::vector<Observation> batch;
+  for (auto i = 0; i < 1800; ++i) {
+    const auto x = 204 + random() % 900;
+    const auto quality = i % 23 == 0 ? DataQuality::invalid : i % 3 == 0 ? DataQuality::estimated : DataQuality::valid;
+    const Number value{i % 29 == 0 ? std::nullopt : std::optional(std::fmod(x * 23.5, 360.0)), received, quality};
+    batch.push_back({t + x * 5ms, value});
+    if (x >= 304) expected[batch.back().time] = value;
+  }
+  batch.push_back({t + 5520ms, {120, received, DataQuality::valid}});
+  expected[batch.back().time] = batch.back().reading;
+  CHECK(chart.append_observations(batch));
+  for (const auto& [stamp, reading] : expected) CHECK(reference.append_observation_reading(stamp, reading));
+  CHECK(chart.sample_count() == reference.sample_count());
+  CHECK(chart.latest_plotted_value() == reference.latest_plotted_value());
+  for (const auto& [stamp, reading] : expected) {
+    const auto actual = chart.inspect_at(stamp);
+    const auto want = reference.inspect_at(stamp);
+    CHECK(actual.has_value() == want.has_value());
+    if (actual) {
+      CHECK(actual->value == want->value && actual->quality == reading.quality);
+      CHECK(actual->received_at == received && actual->time == Chart::Timestamp{stamp});
+    }
+  }
+  CHECK(Snapshot(chart, 420, 200).hash() == Snapshot(reference, 420, 200).hash());
+
+  Chart yaw({"YAW", "°", 5, 1, Chart::Scale::continuous_degrees});
+  yaw.set_history_retention(4s);
+  CHECK(yaw.advance_display_time(t + 11s));
+  CHECK(yaw.append_observation(t + 10s, 170));
+  CHECK(yaw.append_observation(t + 11s, 190));
+  const std::array too_old{Observation{t, {-170, received, DataQuality::valid}}};
+  CHECK(yaw.append_observations(too_old));
+  CHECK(yaw.inspect_at(t + 10s)->value == 170 && yaw.latest_plotted_value() == 190);
+  yaw.clear();
+  const std::array from_empty{
+      Observation{t, {170, received, DataQuality::valid}},
+      Observation{t + 1s, {190, received, DataQuality::valid}},
+      Observation{t + 10s, {200, received, DataQuality::valid}}};
+  CHECK(yaw.append_observations(from_empty) && yaw.sample_count() == 1);
+  CHECK(yaw.latest_plotted_value() == 200);
+
+  Chart quality({"HEAVE", " m"});
+  quality.set_stale_timeout(5ms);
+  quality.set_clock_mode(Chart::ClockMode::replay);
+  CHECK(quality.seek(t));
+  const std::array observations{
+      Observation{t - 5s, {1, received, DataQuality::valid}},
+      Observation{t - 4s, {2, received, DataQuality::estimated}},
+      Observation{t - 3s, {{}, received, DataQuality::unavailable}},
+      Observation{t - 2s, {nan, received, DataQuality::valid}},
+      Observation{t - 1s, {4, received, static_cast<DataQuality>(999)}}};
+  CHECK(quality.append_observations(observations));
+  CHECK(quality.inspect_at(t - 5s)->quality == DataQuality::valid);
+  CHECK(quality.inspect_at(t - 4s)->quality == DataQuality::estimated);
+  CHECK(quality.inspect_at(t - 4s)->received_at == received);
+  CHECK(!quality.inspect_at(t - 3500ms) && !quality.inspect_at(t - 2s) && !quality.inspect_at(t - 1s));
+  CHECK(quality.seek(t - 4500ms) && !quality.inspect_at(t - 4s));
+  auto interactive = std::make_unique<Chart>(Chart::Options{"INTERACTIVE", " m"});
+  interactive->set_interaction_enabled(true);
+  GObject* retained_controller = nullptr;
+  auto* controllers = gtk_widget_observe_controllers(GTK_WIDGET(interactive->gobj()));
+  for (guint i = 0; i < g_list_model_get_n_items(controllers); ++i) {
+    auto* controller = G_OBJECT(g_list_model_get_item(controllers, i));
+    if (GTK_IS_EVENT_CONTROLLER_MOTION(controller)) retained_controller = controller;
+    else g_object_unref(controller);
+  }
+  g_object_unref(controllers);
+  CHECK(retained_controller);
+  interactive.reset();
+  g_signal_emit_by_name(retained_controller, "motion", 200.0, 100.0);
+  g_object_unref(retained_controller);
+
+  Chart monotonic({"MONOTONIC", " m"});
+  CHECK(monotonic.append_sample(Chart::TimePoint{} + 10s, 7));
+  CHECK(!monotonic.append_observations(observations));
+  CHECK(monotonic.sample_count() == 1 && monotonic.latest_plotted_value() == 7);
+
+  class FragileChart : public Chart {
+  public:
+    FragileChart() : Chart({"PROJECTION", " m"}) {}
+    mutable int projections_before_failure = -1;
+  private:
+    std::optional<double> display_value(std::optional<double> value) const override {
+      if (projections_before_failure == 0) throw std::runtime_error("projection failed");
+      if (projections_before_failure > 0) --projections_before_failure;
+      return value;
+    }
+  } fragile;
+  CHECK(fragile.advance_display_time(t));
+  for (int i = 0; i < 700; ++i) CHECK(fragile.append_observation(t - 10s + i * 1ms, i % 11));
+  const auto before_failure = Snapshot(fragile, 420, 200).hash();
+  fragile.projections_before_failure = 80;
+  try {
+    fragile.append_observations(observations);
+    CHECK(false);
+  } catch (const std::runtime_error&) {}
+  fragile.projections_before_failure = -1;
+  CHECK(fragile.sample_count() == 700 && fragile.latest_plotted_value() == 6);
+  CHECK(Snapshot(fragile, 420, 200).hash() == before_failure);
+}
+
+void continuous_forecast_events() {
+  using Chart = TimeSeriesChart;
+  Chart chart({"YAW", "°", 1, 0, Chart::Scale::continuous_degrees});
+  GaugeTheme theme;
+  theme.amber = Gdk::RGBA("#d40bd4");
+  chart.apply_theme(theme);
+  const auto t = Chart::WallTime{} + 10000h;
+  CHECK(chart.advance_display_time(t));
+  chart.set_future_window(2h);
+  CHECK(chart.set_predictions({t, t + 2h}, {{t, 170}, {t + 1h, 190}},
+      {{t + 1h, 190, Chart::EventKind::current_maximum}}));
+  const Snapshot frame(chart, 420, 200);
+  bool marked_at_top = false;
+  for (int y = 44; y < 66; ++y)
+    for (int x = 68; x < 398; ++x) marked_at_top |= frame.pixel(x, y) == 0xffd40bd4;
+  CHECK(marked_at_top);
+}
+
+void extreme_bearing_projection() {
+  using Chart = TimeSeriesChart;
+  class ProjectedBearing : public Chart {
+  public:
+    ProjectedBearing() : Chart({"SET", "°", 1, 0, Scale::bearing_degrees}) {}
+  private:
+    std::optional<double> display_value(std::optional<double> value) const override {
+      if (!value) return std::nullopt;
+      return *value < 180 ? maximum : -maximum;
+    }
+  } chart;
+  const auto t = Chart::WallTime{} + 10000h;
+  CHECK(chart.advance_display_time(t));
+  CHECK(chart.set_predictions({t, t + 10min}, {{t, 5}, {t + 20min, 185}}));
+  const auto inspection = chart.inspect_at(t + 10min);
+  CHECK(inspection && std::isfinite(inspection->value));
+  CHECK(inspection->value >= 0 && inspection->value < 360);
+  Snapshot(chart, 420, 200);
 }
 
 void forecast_viewport() {
@@ -503,6 +750,10 @@ int main() {
   circular();
   charts();
   chart_clocks_and_inspection();
+  forecast_issue_history();
+  batch_history_and_quality();
+  continuous_forecast_events();
+  extreme_bearing_projection();
   forecast_viewport();
   check_horizon();
   render_matrix();

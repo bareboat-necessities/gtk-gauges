@@ -108,7 +108,7 @@ void TimeSeriesChart::reset_view() {
 
 std::optional<double> TimeSeriesChart::pointer_fraction(double x, double y) const {
   const auto transform = drawing::fit_box(get_width(), get_height(), chart_width, chart_height);
-  if (transform.scale <= 0.0) return std::nullopt;
+  if (transform.scale <= 0.0 || !std::isfinite(x) || !std::isfinite(y)) return std::nullopt;
   const auto point = transform.to_design({x, y});
   if (point.x < left || point.x > right || point.y < top || point.y > bottom) return std::nullopt;
   return (point.x - left) / (right - left);
@@ -121,6 +121,8 @@ void TimeSeriesChart::move_cursor(std::optional<double> fraction) {
 }
 
 void TimeSeriesChart::detach_controllers() {
+  for (auto& connection : controller_connections_) connection.disconnect();
+  controller_connections_.clear();
   for (const auto& controller : controllers_) remove_controller(controller);
   controllers_.clear();
 }
@@ -134,58 +136,60 @@ void TimeSeriesChart::set_interaction_enabled(bool enabled) {
     return;
   }
 
+  controller_connections_.reserve(11);
+  controllers_.reserve(6);
   const auto attach = [&](const auto& controller) {
     add_controller(controller);
     controllers_.push_back(controller);
   };
   auto motion = Gtk::EventControllerMotion::create();
-  motion->signal_motion().connect([this](double x, double y) { move_cursor(pointer_fraction(x, y)); });
-  motion->signal_leave().connect([this] { move_cursor({}); });
+  controller_connections_.push_back(motion->signal_motion().connect([this](double x, double y) { move_cursor(pointer_fraction(x, y)); }));
+  controller_connections_.push_back(motion->signal_leave().connect([this] { move_cursor({}); }));
   attach(motion);
 
   auto click = Gtk::GestureClick::create();
-  click->signal_pressed().connect([this](int count, double x, double y) {
+  controller_connections_.push_back(click->signal_pressed().connect([this](int count, double x, double y) {
     if (auto position = pointer_fraction(x, y)) {
       grab_focus();
       if (count == 2) reset_view();
       else move_cursor(position);
     }
-  });
+  }));
   attach(click);
 
   auto drag = Gtk::GestureDrag::create();
-  drag->signal_drag_begin().connect([this, drag = drag.get()](double x, double y) {
+  controller_connections_.push_back(drag->signal_drag_begin().connect([this, drag = drag.get()](double x, double y) {
     drag_offset_ = 0;
     if (!pointer_fraction(x, y)) drag->set_state(Gtk::EventSequenceState::DENIED);
-  });
-  drag->signal_drag_update().connect([this](double x, double) {
+  }));
+  controller_connections_.push_back(drag->signal_drag_update().connect([this](double x, double) {
     const double scale = drawing::fit_box(get_width(), get_height(), chart_width, chart_height).scale;
     if (scale > 0.0) pan_view((drag_offset_ - x) / ((right - left) * scale));
     drag_offset_ = x;
-  });
-  drag->signal_drag_end().connect([this](double, double) { move_cursor(std::nullopt); });
+  }));
+  controller_connections_.push_back(drag->signal_drag_end().connect([this](double, double) { move_cursor(std::nullopt); }));
   attach(drag);
 
   auto scroll = Gtk::EventControllerScroll::create();
   scroll->set_flags(Gtk::EventControllerScroll::Flags::BOTH_AXES);
-  scroll->signal_scroll().connect([this](double dx, double dy) {
+  controller_connections_.push_back(scroll->signal_scroll().connect([this](double dx, double dy) {
     if (dy != 0.0) return zoom_view(std::exp(-0.24 * dy), cursor_fraction_.value_or(0.5));
     return pan_view(dx * 0.12);
-  }, false);
+  }, false));
   attach(scroll);
 
   auto pinch = Gtk::GestureZoom::create();
-  pinch->signal_begin().connect([this](Gdk::EventSequence*) { pinch_scale_ = 1.0; });
-  pinch->signal_scale_changed().connect([this](double scale) {
+  controller_connections_.push_back(pinch->signal_begin().connect([this](Gdk::EventSequence*) { pinch_scale_ = 1.0; }));
+  controller_connections_.push_back(pinch->signal_scale_changed().connect([this](double scale) {
     if (scale > 0.0 && std::isfinite(scale)) {
       zoom_view(scale / pinch_scale_, cursor_fraction_.value_or(0.5));
       pinch_scale_ = scale;
     }
-  });
+  }));
   attach(pinch);
 
   auto key = Gtk::EventControllerKey::create();
-  key->signal_key_pressed().connect([this](guint symbol, guint, Gdk::ModifierType) {
+  controller_connections_.push_back(key->signal_key_pressed().connect([this](guint symbol, guint, Gdk::ModifierType) {
     switch (symbol) {
       case GDK_KEY_Home:
       case GDK_KEY_Escape: reset_view(); return true;
@@ -200,7 +204,7 @@ void TimeSeriesChart::set_interaction_enabled(bool enabled) {
       }
       default: return false;
     }
-  }, false);
+  }, false));
   attach(key);
 }
 

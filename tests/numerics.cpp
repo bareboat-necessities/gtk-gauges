@@ -113,6 +113,53 @@ void indexed_traces() {
   }
 }
 
+void indexed_bearings() {
+  std::mt19937 random(885);
+  for (int pattern = 0; pattern < 6; ++pattern) {
+    detail::TraceIndex index;
+    std::deque<Point> points;
+    for (std::size_t i = 0; i < 251135; ++i) {
+      const auto x = pattern == 0 ? 0.75 : i / 700.0 + (i % 15) * 0.00001;
+      const auto value = pattern == 1 ? (i % 2 ? 359.0 : 0.0) :
+          pattern == 2 ? (i % 7 ? i % 180 : 270.0) :
+          pattern == 3 ? std::fmod(i / 550.0 + 350.0, 360.0) :
+          pattern == 4 ? (i % 3300 < 100 ? 250.0 : random() % 180) : random() % 31 + 35.0;
+      const auto sample = (pattern == 4 && i % 1234 < 4) ? Point{} : detail::TracePoint{x, value};
+      index.append(points.size(), sample ? std::optional(sample->value) : std::nullopt);
+      points.push_back(sample);
+      if (i % 512 == 511) {
+        points.back() = detail::TracePoint{x, 181};
+        index.replace_last(points.size(), [&](std::size_t k) {
+          return points[k] ? std::optional(points[k]->value) : std::nullopt;
+        });
+      }
+      if (points.size() > 250000) {
+        points.pop_front();
+        index.pop_front();
+      }
+    }
+
+    for (const auto scale : {1.0, 2.0}) {
+      const std::size_t first = 117, end = points.size() - 313;
+      std::vector<Point> expected, actual;
+      const detail::TracePoint entry{points[first]->x, 359}, exit{points[end - 1]->x, 1};
+      detail::decimate_trace(points.begin() + first, points.begin() + end, scale, true,
+          [](Point p) { return p; }, [&](Point p) { expected.push_back(p); }, entry, exit);
+      detail::decimate_trace(scale, true, [&](const auto& consume, const auto& fits) {
+        index.visit_decimated(first, end, [&](std::size_t a, std::size_t b, double low, double high) {
+          return std::floor(points[a]->x * scale) == std::floor(points[b]->x * scale) &&
+              fits(points[a]->x, low, high);
+        }, [&](std::size_t i) { consume(points[i]); });
+      }, [&](Point p) { actual.push_back(p); }, entry, exit);
+      CHECK(actual.size() == expected.size());
+      for (std::size_t i = 0; i < actual.size(); ++i) {
+        CHECK(actual[i].has_value() == expected[i].has_value());
+        if (actual[i]) CHECK(actual[i]->x == expected[i]->x && actual[i]->value == expected[i]->value);
+      }
+    }
+  }
+}
+
 } // namespace
 
 int main() {
@@ -164,6 +211,7 @@ int main() {
   CHECK(drawing::fit_box(600, 200, 420, 200).to_design({90, 50}).x == 0);
   CHECK(drawing::fit_box(nan, 200, 420, 200).scale == 0);
   indexed_traces();
+  indexed_bearings();
 
   const auto north = drawing::polar({0, 0}, 10, 0);
   const auto starboard = drawing::polar({0, 0}, 10, 90);

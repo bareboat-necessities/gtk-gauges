@@ -5,6 +5,8 @@
 #include <gtkmm/box.h>
 #include <gtkmm/window.h>
 
+#include <thread>
+
 using namespace gtk_gauges;
 using namespace std::chrono_literals;
 
@@ -131,6 +133,126 @@ void settle_face() {
   CHECK(scheduler->pending_count() == 0);
 }
 
+void independent_contexts() {
+  struct ContextUnref {
+    void operator()(GMainContext* context) const { g_main_context_unref(context); }
+  };
+  std::unique_ptr<GMainContext, ContextUnref> first_context(g_main_context_new());
+  std::unique_ptr<GMainContext, ContextUnref> second_context(g_main_context_new());
+  auto first = std::make_shared<RefreshScheduler>(first_context.get());
+  auto second = std::make_shared<RefreshScheduler>(second_context.get());
+  Gtk::Window first_window, second_window;
+  auto a = std::make_unique<Probe>();
+  Probe b;
+  first_window.set_child(*a);
+  second_window.set_child(b);
+  a->set_refresh_scheduler(first);
+  b.set_refresh_scheduler(second);
+  first_window.present();
+  second_window.present();
+  dispatch_until([&] { return a->frames && b.frames; });
+
+  a->set_stale_timeout(150ms);
+  b.set_stale_timeout(150ms);
+  a->set_value(22);
+  b.set_value(44);
+  dispatch_until([&] { return a->painted == 22 && b.painted == 44; });
+  CHECK(first->pending_count() == 1 && second->pending_count() == 1);
+  std::this_thread::sleep_for(170ms);
+  while (g_main_context_iteration(nullptr, false)) {}
+  CHECK(first->wakeup_count() == 0 && second->wakeup_count() == 0);
+  CHECK(g_main_context_iteration(first_context.get(), false));
+  CHECK(first->wakeup_count() == 1 && second->wakeup_count() == 0);
+  dispatch_until([&] { return a->status == DataQuality::stale; });
+  CHECK(b.status == DataQuality::valid && second->pending_count() == 1);
+
+  b.set_refresh_scheduler({});
+  second.reset();
+  CHECK(!g_main_context_pending(second_context.get()));
+  a->set_value(99);
+  dispatch_until([&] { return a->painted == 99; });
+  CHECK(first->pending_count() == 1);
+  auto* retained = first_context.get();
+  first_context.reset(); // The scheduler owns the remaining reference.
+  a.reset();
+  CHECK(first->pending_count() == 0 && !g_main_context_pending(retained));
+  first.reset();
+}
+
+void chart_idle_deadlines() {
+  using Chart = TimeSeriesChart;
+  Gtk::Window window;
+  Chart chart({"FORECAST", " m"});
+  auto scheduler = std::make_shared<RefreshScheduler>();
+  chart.set_refresh_scheduler(scheduler);
+  chart.set_window(1h);
+  chart.set_future_window(8h);
+  auto origin = ReadingClock::now();
+  const auto now = Chart::WallTime{} + 100000h;
+  chart.set_clock_sources({{}, [&] { return now + 59s + (ReadingClock::now() - origin); }});
+  window.set_child(chart);
+  window.present();
+  dispatch_until([&] { return chart.get_width() > 0; });
+  CHECK(scheduler->pending_count() == 0);
+  origin = ReadingClock::now();
+  CHECK(chart.set_predictions({now + 60s, now + 61s + 400ms, now + 60s + 500ms}, {{now + 3h, 5}}));
+  dispatch_until([&] { return scheduler->pending_count() == 1; });
+  CHECK(scheduler->wakeup_count() == 0);
+  chart.hide();
+  CHECK(scheduler->pending_count() == 0);
+  chart.show();
+  dispatch_until([&] { return scheduler->pending_count() == 1; });
+  dispatch_until([&] { return chart.has_active_forecast() && scheduler->wakeup_count() >= 1; });
+  dispatch_until([&] { return !chart.has_active_forecast() && scheduler->pending_count() == 0; });
+  const auto wakes = scheduler->wakeup_count();
+  CHECK(wakes == 2);
+
+  const auto label_origin = ReadingClock::now();
+  chart.set_clock_sources({{}, [&] { return now + 119s + 650ms + (ReadingClock::now() - label_origin); }});
+  chart.set_absolute_label_refresh(Chart::AbsoluteLabelRefresh::always);
+  dispatch_until([&] { return scheduler->pending_count() == 1; });
+  dispatch_until([&] { return scheduler->wakeup_count() == wakes + 1; });
+  chart.set_absolute_label_refresh(Chart::AbsoluteLabelRefresh::on_redraw);
+  dispatch_until([&] { return scheduler->pending_count() == 0; });
+  CHECK(scheduler->wakeup_count() == wakes + 1);
+
+  chart.set_clock_mode(Chart::ClockMode::replay);
+  CHECK(chart.seek(now + 61s));
+  CHECK(chart.has_active_forecast());
+  CHECK(scheduler->pending_count() == 0);
+  chart.set_return_to_live_after(50ms);
+  CHECK(chart.zoom_view(2.0));
+  dispatch_until([&] { return scheduler->wakeup_count() == wakes + 2 && chart.following_clock(); });
+  CHECK(scheduler->pending_count() == 0);
+  CHECK(chart.advance_display_time(now + 61s));
+  CHECK(chart.has_active_forecast() && scheduler->pending_count() == 0);
+}
+
+void schedule_across_prediction_gaps() {
+  using Chart = TimeSeriesChart;
+  Gtk::Window window;
+  Chart chart({"TIDE", " m"});
+  auto scheduler = std::make_shared<RefreshScheduler>();
+  chart.set_refresh_scheduler(scheduler);
+  chart.set_window(1s);
+  chart.set_future_window(2s);
+  chart.set_absolute_label_refresh(Chart::AbsoluteLabelRefresh::on_redraw);
+  const auto t = Chart::WallTime{} + 100000h;
+  window.set_child(chart);
+  window.present();
+  dispatch_until([&] { return chart.get_width() > 0; });
+  const auto origin = ReadingClock::now();
+  chart.set_clock_sources({{}, [&] { return t + (ReadingClock::now() - origin); }});
+  CHECK(chart.set_predictions({t - 1h, t + 1h},
+      {{t - 1h, 1}, {t + 400ms, std::nullopt}, {t + 2800ms, 2}, {t + 5s, 3}}));
+  dispatch_until([&] { return scheduler->pending_count() == 1; });
+  std::this_thread::sleep_for(150ms);
+  while (g_main_context_iteration(nullptr, false)) {}
+  CHECK(chart.has_active_forecast() && scheduler->wakeup_count() == 0);
+  dispatch_until([&] { return scheduler->wakeup_count() == 1; });
+  CHECK(ReadingClock::now() - origin >= 750ms);
+}
+
 void expire_forecast_without_updates() {
   using Chart = TimeSeriesChart;
   Gtk::Window window;
@@ -164,6 +286,9 @@ int main() {
   deliver_final_measurement();
 #ifndef GTK_GAUGES_BASELINE_PROBE
   coordinate_dashboard();
+  independent_contexts();
+  chart_idle_deadlines();
+  schedule_across_prediction_gaps();
   settle_face();
   expire_forecast_without_updates();
 #endif

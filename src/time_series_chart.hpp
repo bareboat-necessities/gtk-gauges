@@ -7,7 +7,9 @@
 #include <cstddef>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -27,6 +29,8 @@ public:
     std::function<TimePoint()> monotonic;
     std::function<WallTime()> absolute;
   };
+  enum class AbsoluteLabelRefresh { with_data, always, on_redraw };
+  void set_absolute_label_refresh(AbsoluteLabelRefresh policy);
   enum class Accent { blue, green, amber };
 
   struct Options {
@@ -49,6 +53,10 @@ public:
     double value;
     bool predicted;
     bool interpolated;
+    DataQuality quality = DataQuality::valid;
+    std::optional<ReadingClock::time_point> received_at = {};
+    std::optional<Timestamp> forecast_generated_at = {};
+    std::optional<Timestamp> forecast_available_at = {};
   };
 
   void set_interaction_enabled(bool enabled);
@@ -65,6 +73,12 @@ public:
   virtual bool append_sample(TimePoint time, std::optional<double> value);
   bool append_observation(WallTime time, std::optional<double> value);
   bool append_observation_reading(WallTime time, Reading<double> value);
+  struct Observation {
+    WallTime time;
+    Reading<double> reading;
+  };
+  // Last occurrence of a timestamp wins. Entries outside retention are discarded.
+  bool append_observations(std::span<const Observation> observations);
   void set_window(Seconds duration);
   void set_future_window(Seconds duration);
   // Retention defaults to the configured history window. A longer retention
@@ -105,6 +119,7 @@ public:
   struct ForecastIssue {
     WallTime generated_at;
     WallTime expires_at;
+    std::optional<WallTime> available_at = {};
   };
   enum class EventKind { high_tide, low_tide, current_maximum, current_minimum, slack_water };
   struct ForecastEvent {
@@ -114,6 +129,14 @@ public:
   };
   bool set_predictions(ForecastIssue issue, const std::vector<Prediction>& values,
                        const std::vector<ForecastEvent>& events = {});
+  struct ForecastRetention {
+    Seconds duration = std::chrono::days(7);
+    std::size_t max_issues = 32;
+    std::size_t sample_budget = 250000; // Predictions and event annotations combined.
+  };
+  bool set_forecast_retention(ForecastRetention retention);
+  std::size_t forecast_issue_count() const { return forecasts_.size(); }
+  std::size_t forecast_sample_count() const { return forecast_entries_; }
   void clear_forecast();
   bool has_active_forecast() const;
   std::size_t sample_count() const { return samples_.size(); }
@@ -137,23 +160,34 @@ private:
   };
   struct Forecast {
     TimePoint generated;
+    TimePoint available;
     std::optional<TimePoint> expires;
     std::vector<Sample> samples;
     std::vector<ForecastEvent> events;
     detail::TraceIndex index;
+    std::vector<TimePoint> signal_starts;
+    bool has_content = false;
   };
 
   std::optional<double> plot_value(const Sample& sample) const;
+  std::optional<double> trace_value(const Sample& sample) const;
   void rebuild_history_index();
   void build_forecast_index(Forecast& forecast);
   bool accepts_domain(Domain domain) const;
   bool append(Domain domain, TimePoint time, Reading<double> reading);
+  bool backfill(TimePoint time, Reading<double> reading);
   bool advance(Domain domain, TimePoint now);
   bool seek(Domain domain, TimePoint time);
   TimePoint monotonic_now() const;
+  void store_forecast(Domain domain, Forecast forecast);
+  void prune_forecasts(TimePoint now);
+  struct Activation {
+    TimePoint time;
+    std::size_t index;
+  };
+  std::vector<Activation>::const_iterator next_activation(TimePoint now) const;
   const Forecast* forecast_at(TimePoint now) const;
   bool forecast_active(const Forecast* forecast, TimePoint now) const;
-  void plan_clock_redraw(TimePoint now) const;
   static constexpr double chart_width = 420, chart_height = 200;
   static constexpr double left = 65, right = 398, top = 43, bottom = 161;
   struct View {
@@ -162,6 +196,9 @@ private:
     long double span() const { return last - first; }
   };
   View viewport(TimePoint now) const;
+  void plan_clock_redraw(TimePoint now, TimePoint ui_now, View view, const Sample* latest,
+                         bool history_trace_visible, const Forecast* issue, bool forecast_trace_visible,
+                         std::optional<TimePoint> next_visible_forecast) const;
   TimePoint clamp_view_start(TimePoint first, TimePoint now) const;
   TimePoint shift_time(TimePoint time, long double seconds) const;
   void touch_view();
@@ -172,8 +209,10 @@ private:
   void detach_controllers();
   Sample make_sample(TimePoint time, std::optional<double> value, const Sample* anchor,
                      DataQuality quality = DataQuality::valid) const;
+  void unwrap(Sample& sample, const Sample* anchor) const;
   const Sample* anchor_at(TimePoint time) const;
-  TimePoint display_now() const;
+  TimePoint display_now() const { return display_now(domain_); }
+  TimePoint display_now(Domain domain) const;
   void trim();
   void draw(const Context& cr) const override;
   void draw_static(const Context& cr) const override;
@@ -186,8 +225,11 @@ private:
   std::deque<Sample> samples_;
   std::optional<Sample> retention_anchor_;
   detail::TraceIndex history_index_;
-  std::optional<Forecast> forecast_;
-  std::optional<Forecast> previous_forecast_;
+  ForecastRetention forecast_retention_;
+  std::vector<std::unique_ptr<Forecast>> forecasts_;
+  std::vector<Activation> activations_;
+  std::optional<TimePoint> forecast_watermark_;
+  std::size_t forecast_entries_ = 0;
   std::optional<TimePoint> cursor_;
   TimePoint replay_origin_{};
   double replay_rate_ = 1.0;
@@ -195,6 +237,7 @@ private:
   bool replay_running_ = false;
   ClockMode clock_mode_ = ClockMode::live;
   ClockSources sources_;
+  AbsoluteLabelRefresh label_refresh_ = AbsoluteLabelRefresh::with_data;
   std::optional<std::pair<double, double>> fixed_range_;
   std::string reference_;
   Domain domain_ = Domain::unset;
@@ -204,6 +247,7 @@ private:
   std::optional<TimePoint> return_at_;
   std::optional<double> cursor_fraction_;
   std::vector<Glib::RefPtr<Gtk::EventController>> controllers_;
+  std::vector<sigc::connection> controller_connections_;
   double drag_offset_ = 0.0;
   double pinch_scale_ = 1.0;
 };

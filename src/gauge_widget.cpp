@@ -114,7 +114,9 @@ void GaugeWidget::track_freshness(Time timestamp) const {
     freshness_deadline_ = deadline;
 }
 
-void GaugeWidget::set_content_deadline(Time deadline) const { content_deadline_ = deadline; }
+void GaugeWidget::set_content_deadline(Time deadline) const {
+  if (!content_deadline_ || deadline < *content_deadline_) content_deadline_ = deadline;
+}
 
 void GaugeWidget::defer_cache_settlement(Duration quiet_period) {
   cache_deadline_ = add_delay(ReadingClock::now(), quiet_period);

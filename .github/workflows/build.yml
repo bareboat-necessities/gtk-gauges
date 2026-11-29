@@ -34,7 +34,7 @@ jobs:
 
       - name: Configure (release)
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGTK_GAUGES_BUILD_BENCHMARK=ON
 
       - name: Build
         run: |
@@ -45,11 +45,23 @@ jobs:
           GTK_A11Y: none
         run: xvfb-run -a -s "-screen 0 1920x1200x24" ctest --test-dir build --output-on-failure
 
+      - name: Smoke-test the dashboard stress driver
+        env:
+          GTK_A11Y: none
+          GDK_DISABLE: gl
+          GSK_RENDERER: cairo
+          G_DEBUG: fatal-criticals
+        run: xvfb-run -a -s "-screen 0 1920x1200x24" ./build/gtk_gauges_benchmark --stress 12 4
+
       - name: Verify the installed CMake package
+        env:
+          GTK_A11Y: none
+          GSK_RENDERER: cairo
         run: |
           cmake --install build --prefix "$PWD/sdk-test"
           cmake -S examples/consumer -B consumer-build -G Ninja -DCMAKE_PREFIX_PATH="$PWD/sdk-test"
           cmake --build consumer-build
+          xvfb-run -a ./consumer-build/gtk_gauges_consumer --verify
 
       - name: Package
         run: |
@@ -103,10 +115,14 @@ jobs:
         run: xvfb-run -a -s "-screen 0 1920x1200x24" ctest --test-dir build --output-on-failure
 
       - name: Verify the installed CMake package
+        env:
+          GTK_A11Y: none
+          GSK_RENDERER: cairo
         run: |
           cmake --install build --prefix "$PWD/sdk-test"
           cmake -S examples/consumer -B consumer-build -G Ninja -DCMAKE_PREFIX_PATH="$PWD/sdk-test"
           cmake --build consumer-build
+          xvfb-run -a ./consumer-build/gtk_gauges_consumer --verify
 
       - name: Package
         run: |

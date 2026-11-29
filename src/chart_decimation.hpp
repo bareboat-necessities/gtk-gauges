@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <optional>
+#include <type_traits>
 #include <utility>
 
 namespace gtk_gauges::detail {
@@ -69,7 +70,17 @@ void decimate_trace(double pixels_per_unit, bool bearing, Visit visit, Emit emit
     }
   };
   if (entry) consume(entry);
-  visit(consume);
+  // A normalized bearing block fits a run only if neither its own range nor
+  // its union with the current column's extrema can span a half turn.
+  const auto fits_bearing_run = [&](double x, double low, double high) {
+    if (high - low > 180.0) return false;
+    if (!occupied || std::floor(x * pixels_per_unit) != column) return true;
+    return std::max(high, bucket[2].second.value) - std::min(low, bucket[1].second.value) <= 180.0;
+  };
+  if constexpr (std::is_invocable_v<Visit, decltype(consume), decltype(fits_bearing_run)>)
+    visit(consume, fits_bearing_run);
+  else
+    visit(consume);
   if (exit) consume(exit);
   flush();
 }

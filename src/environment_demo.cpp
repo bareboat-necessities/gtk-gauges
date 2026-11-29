@@ -1,6 +1,7 @@
 #include "showcase_support.hpp"
 #include "environment_gauges.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <numbers>
@@ -73,14 +74,31 @@ public:
     for (auto* chart : {&tide_prediction_, &current_speed_prediction_, &current_set_prediction_}) {
       chart->set_window(coastal_history);
       chart->set_future_window(coastal_forecast);
+      chart->set_history_retention(24h);
       chart->set_interaction_enabled(true);
       chart->set_refresh_interval(250ms);
       chart->set_clock_sources({{}, [this] { return wall_time(simulation_now()); }});
     }
     if (g_getenv("GTK_GAUGES_SHOW_WATER")) pages_.set_visible_child("water");
-    for (auto age = std::chrono::minutes{coastal_history}; age > 0min; age -= 5min) {
-      record_coastal_observation(start_ - age);
-    }
+    load_coastal_history();
+    const auto replay = Gtk::make_managed<Gtk::ToggleButton>("Replay tide");
+    gauges::showcase::set_widget_css(*replay, R"(
+      button { background: #12171c; color: #a9b7c5; border-color: #343e49; box-shadow: none; }
+      button:checked { background: #20384b; color: #f1f5f9; border-color: #38a9fa; }
+    )");
+    water_.attach(*replay, 3, 3, 3, 1);
+    replay->signal_toggled().connect([this, replay] {
+      using Mode = gauges::TimeSeriesChart::ClockMode;
+      tide_prediction_.set_clock_mode(replay->get_active() ? Mode::replay : Mode::live);
+      if (replay->get_active()) {
+        tide_prediction_.seek(wall_time(simulation_now() - 1h));
+        tide_prediction_.resume_replay(60);
+      }
+    });
+    refresh_coastal_forecast(start_ - 1h);
+    refresh_coastal_forecast(start_);
+    refresh_coastal_forecast(start_ + 1h);
+    next_issue_ = start_ + 2h;
     for (auto age = 3600s; age > 0s; age -= 30s) add_history(start_ - age);
     update();
     Glib::signal_timeout().connect(sigc::mem_fun(*this, &EnvironmentDemo::update), 250);
@@ -152,6 +170,22 @@ private:
             std::atan2(east, north) * 180.0 / std::numbers::pi};
   }
 
+  void load_coastal_history() {
+    using Observation = gauges::TimeSeriesChart::Observation;
+    std::vector<Observation> tide, speed, direction;
+    for (auto age = std::chrono::minutes{6h}; age > 0min; age -= 5min) {
+      const auto time = start_ - age;
+      const auto reading = predict_coastal(time);
+      const auto stamp = wall_time(time);
+      tide.push_back({stamp, {reading.elevation, time, gauges::DataQuality::estimated}});
+      speed.push_back({stamp, {reading.speed, time, gauges::DataQuality::estimated}});
+      direction.push_back({stamp, {reading.direction, time, gauges::DataQuality::estimated}});
+    }
+    tide_prediction_.append_observations(tide);
+    current_speed_prediction_.append_observations(speed);
+    current_set_prediction_.append_observations(direction);
+  }
+
   void record_coastal_observation(Clock::time_point time) {
     auto reading = predict_coastal(time);
     // A small synthetic measurement residual separates the observed and predicted traces.
@@ -193,7 +227,7 @@ private:
       if (reading.speed < previous.speed && reading.speed < next.speed)
         currents.push_back({stamp, reading.speed, reading.speed < 0.2 ? Event::slack_water : Event::current_minimum});
     }
-    const Chart::ForecastIssue issue{wall_time(now), wall_time(now + 45min)};
+    const Chart::ForecastIssue issue{wall_time(now), wall_time(now + 75min)};
     tide_prediction_.set_predictions(issue, tide, tides);
     current_speed_prediction_.set_predictions(issue, speed, currents);
     current_set_prediction_.set_predictions(issue, direction);
@@ -208,9 +242,11 @@ private:
     const auto now = simulation_now();
     add_history(now);
     record_coastal_observation(now);
-    if (now >= next_issue_) {
-      refresh_coastal_forecast(now);
-      next_issue_ = now + 1h;
+    const auto current_issue = start_ + std::chrono::floor<std::chrono::hours>(now - start_);
+    next_issue_ = std::max(next_issue_, current_issue);
+    while (next_issue_ <= current_issue + 1h) {
+      refresh_coastal_forecast(next_issue_);
+      next_issue_ += 1h;
     }
     return true;
   }
