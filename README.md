@@ -106,8 +106,8 @@ heave.append_sample(received_at, 0.12);
 | Wind speed, illuminance, solar radiation | History in knots, lux, and W/m², respectively. |
 | Depth | History in metres below the caller's depth reference. Increasing depth plots downward. |
 | Sea water temperature | Current temperature in °C, with an optional history chart. |
-| Tide elevation | Current elevation and history in metres. Provide signed levels relative to a consistent tidal datum. |
-| Current | Speed in knots and **set**, the direction water flows toward, clockwise from true or magnetic north. A current-speed history preset is available. |
+| Tide elevation | Live elevation and a forecast with a short observation trail, in metres relative to a consistent tidal datum. |
+| Current | Speed in knots and **set**, the direction water flows toward, clockwise from true or magnetic north. Forecasts show speed and set. Use a consistent north reference for measured and predicted bearings. |
 | Moon phase | Fraction of a lunation since new moon, from 0 inclusive to 1 exclusive. The disc uses a fixed orientation with waxing light on the right. |
 | Sunrise and sunset | Seconds since local midnight for a caller-selected civil date, with optional date label, polar day, or polar night. |
 
@@ -122,6 +122,10 @@ gtk_gauges::EnvironmentalChart pressure_history(EnvironmentalMetric::pressure);
 pressure.set_reading(1016.4);
 pressure_history.append_sample(std::chrono::steady_clock::now(), 1016.4);
 ```
+
+The Water showcase shows 2 hours of observations and 22 hours of predictions for tide elevation, current speed, and current set. The dashed trace starts at or after the **NOW** marker. Current set stays on a 0–360° scale. The trace wraps at north without a line through the middle of the chart.
+
+Use `set_window()` for the observation span and `set_forecast(now, horizon, points)` to supply future values. Time points use the same steady-clock timeline as observations. Forecasts replace the previous set and remain separate from the live reading. Use an empty vector or missing values to show forecast gaps. The showcase uses a synthetic tide and current model. Applications supply predictions from their chosen source.
 
 Use `TimeSeriesChart` directly for other signals. Its options set the title, units, precision, minimum axis span, scale, and the vertical axis direction.
 
