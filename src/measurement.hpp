@@ -9,6 +9,17 @@
 namespace gtk_gauges {
 
 enum class DataQuality { valid, estimated, stale, unavailable, invalid };
+inline DataQuality checked_quality(DataQuality quality) {
+  switch (quality) {
+    case DataQuality::valid:
+    case DataQuality::estimated:
+    case DataQuality::stale:
+    case DataQuality::unavailable:
+    case DataQuality::invalid: return quality;
+  }
+  return DataQuality::invalid;
+}
+
 using ReadingClock = std::chrono::steady_clock;
 
 template<class T>
@@ -23,6 +34,7 @@ struct Reading {
   }
 
   DataQuality quality_at(ReadingClock::time_point now, ReadingClock::duration timeout) const {
+    const auto quality = checked_quality(this->quality);
     if (quality == DataQuality::invalid || quality == DataQuality::unavailable) return quality;
     if (!value) return DataQuality::unavailable;
     using Seconds = std::chrono::duration<long double>;
@@ -35,6 +47,7 @@ struct Reading {
 
 template<class T, class Predicate>
 Reading<T> validate_reading(Reading<T> reading, Predicate valid) {
+  reading.quality = checked_quality(reading.quality);
   if (reading.quality == DataQuality::invalid || reading.quality == DataQuality::unavailable) {
     reading.value.reset();
   } else if (!reading.value) {

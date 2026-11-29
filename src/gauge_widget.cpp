@@ -8,6 +8,7 @@ namespace gtk_gauges {
 GaugeWidget::GaugeWidget(int preferred_width, int preferred_height) {
   set_content_width(preferred_width);
   set_content_height(preferred_height);
+  property_scale_factor().signal_changed().connect(sigc::mem_fun(*this, &GaugeWidget::invalidate_static));
 }
 
 void GaugeWidget::set_accessible_name(const std::string& name) {
@@ -30,50 +31,131 @@ void GaugeWidget::set_accessible_readout(const std::string& value, DataQuality s
                                  description.c_str(), -1);
 }
 
-void GaugeWidget::set_stale_timeout(ReadingClock::duration timeout) {
-  stale_timeout_ = std::max(ReadingClock::duration::zero(), timeout);
+namespace {
+using Time = ReadingClock::time_point;
+using Duration = ReadingClock::duration;
+
+Time add_delay(Time time, Duration delay) {
+  return time > Time::max() - delay ? Time::max() : time + delay;
+}
+} // namespace
+
+GaugeWidget::~GaugeWidget() {
+  if (scheduler_) scheduler_->update(*this, {});
+}
+
+void GaugeWidget::on_map() {
+  Gtk::DrawingArea::on_map();
+  request_draw(ReadingClock::now());
+}
+
+void GaugeWidget::on_unmap() {
+  if (scheduler_) scheduler_->update(*this, {});
+  redraw_queued_ = false;
+  Gtk::DrawingArea::on_unmap();
+}
+
+void GaugeWidget::set_stale_timeout(Duration timeout) {
+  timeout = std::max(Duration::zero(), timeout);
+  if (timeout == stale_timeout_) return;
+  stale_timeout_ = timeout;
+  freshness_deadline_.reset();
   queue_draw();
 }
 
-void GaugeWidget::set_refresh_interval(ReadingClock::duration interval) {
-  refresh_interval_ = std::max(ReadingClock::duration::zero(), interval);
-  if (pending_) data_changed();
+void GaugeWidget::set_refresh_interval(Duration interval) {
+  refresh_interval_ = std::max(Duration::zero(), interval);
+  schedule(ReadingClock::now());
+}
+
+void GaugeWidget::set_refresh_scheduler(std::shared_ptr<RefreshScheduler> scheduler) {
+  if (scheduler == scheduler_) return;
+  if (scheduler_) scheduler_->update(*this, {});
+  scheduler_ = std::move(scheduler);
+  schedule(ReadingClock::now());
 }
 
 void GaugeWidget::data_changed() {
+  if (pending_) return;
   pending_ = true;
-  if (redraw_queued_) return;
-  const auto now = ReadingClock::now();
-  if (refresh_interval_ == ReadingClock::duration::zero() ||
-      now - last_draw_request_ >= refresh_interval_) {
-    last_draw_request_ = now;
-    redraw_queued_ = true;
-    queue_draw();
+  schedule(ReadingClock::now());
+}
+
+void GaugeWidget::refresh(Time now) {
+  render_time_ = now;
+  explicit_time_ = true;
+  if (pending_ || tracks_freshness()) {
+    pending_ = true;
+    schedule(ReadingClock::now());
   }
 }
 
-void GaugeWidget::refresh(ReadingClock::time_point now) {
-  render_time_ = now;
-  explicit_time_ = true;
-  if (redraw_queued_) return;
-  const auto real_now = ReadingClock::now();
-  if ((pending_ || stale_timeout_ > ReadingClock::duration::zero()) &&
-      real_now - last_draw_request_ >= refresh_interval_) {
-    last_draw_request_ = real_now;
-    redraw_queued_ = true;
-    queue_draw();
-  }
-}
+GaugeWidget::RenderScope::RenderScope(GaugeWidget& widget) : widget_(widget) { widget_.begin_render(); }
+GaugeWidget::RenderScope::~RenderScope() { widget_.finish_render(); }
 
 void GaugeWidget::begin_render() {
   if (!explicit_time_) render_time_ = ReadingClock::now();
-  explicit_time_ = false;
   pending_ = false;
   redraw_queued_ = false;
+  freshness_deadline_.reset();
+  content_deadline_.reset();
+}
+
+void GaugeWidget::finish_render() {
+  explicit_time_ = false;
+  if (get_mapped() || scheduler_) schedule(ReadingClock::now(), true);
+}
+
+void GaugeWidget::track_freshness(Time timestamp) const {
+  // An explicitly timed frame is a one-shot snapshot. Resume from real
+  // reception time on the next frame, even if the explicit cursor was earlier.
+  const auto deadline = add_delay(timestamp, stale_timeout_);
+  if (!freshness_deadline_ || deadline < *freshness_deadline_)
+    freshness_deadline_ = deadline;
+}
+
+void GaugeWidget::set_content_deadline(Time deadline) const { content_deadline_ = deadline; }
+
+void GaugeWidget::defer_cache_settlement(Duration quiet_period) {
+  cache_deadline_ = add_delay(ReadingClock::now(), quiet_period);
+}
+
+bool GaugeWidget::cache_settling() const {
+  return cache_deadline_ && ReadingClock::now() < *cache_deadline_;
+}
+
+void GaugeWidget::schedule(Time now, bool during_render) {
+  std::optional<Time> deadline;
+  if (get_mapped() && !redraw_queued_) {
+    const Time earliest = last_draw_request_ ? add_delay(*last_draw_request_, refresh_interval_) : now;
+    const auto consider = [&](std::optional<Time> candidate) {
+      if (candidate && (!deadline || *candidate < *deadline)) deadline = candidate;
+    };
+    if (pending_) consider(earliest);
+    if (freshness_deadline_) consider(std::max(earliest, *freshness_deadline_));
+    if (content_deadline_) consider(std::max(earliest, *content_deadline_));
+    consider(cache_deadline_);
+    if (!during_render && deadline && *deadline <= now) {
+      request_draw(now);
+      return;
+    }
+  }
+  if (deadline && !scheduler_) scheduler_ = std::make_shared<RefreshScheduler>();
+  if (scheduler_) scheduler_->update(*this, deadline);
+}
+
+void GaugeWidget::deadline_reached(Time now) { request_draw(now); }
+
+void GaugeWidget::request_draw(Time now) {
+  if (scheduler_) scheduler_->update(*this, {});
+  last_draw_request_ = now;
+  redraw_queued_ = true;
+  queue_draw();
 }
 
 void GaugeWidget::invalidate_static() {
   static_.reset();
+  cache_deadline_.reset();
   queue_draw();
 }
 
@@ -83,6 +165,7 @@ bool GaugeWidget::static_matches(int width, int height) const {
 
 Cairo::RefPtr<Cairo::Context> GaugeWidget::build_static(int width, int height) {
   static_.reset();
+  cache_deadline_.reset();
   const int scale = get_scale_factor();
   constexpr int max_pixels = 1048576; // At most 4 MiB per cached widget.
   if (width <= 0 || height <= 0 || scale <= 0 || scale > 8 ||

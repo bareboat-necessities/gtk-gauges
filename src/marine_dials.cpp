@@ -49,13 +49,13 @@ void MarineGauge::draw_background(const Context& cr, int width, int height) cons
 }
 
 void MarineGauge::transform(const Context& cr, int width, int height) const {
-  const double scale = std::min(width / width_, height / height_);
-  cr->translate((width - width_ * scale) / 2.0, (height - height_ * scale) / 2.0);
-  cr->scale(scale, scale);
+  const auto fit = fit_box(width, height, width_, height_);
+  cr->translate(fit.origin.x, fit.origin.y);
+  cr->scale(fit.scale, fit.scale);
 }
 
 void MarineGauge::draw_panel(const Context& cr, int width, int height) {
-  begin_render();
+  const RenderScope frame(*this);
   if (width <= 0 || height <= 0) return;
   if (cache_panel_ && !static_matches(width, height)) {
     if (const auto layer = build_static(width, height)) {
@@ -80,9 +80,13 @@ void CompassGauge::set_heading_deg(std::optional<double> heading, HeadingReferen
 }
 
 void CompassGauge::set_heading_reading(Reading<double> heading, HeadingReference reference) {
-  heading_ = bearing_reading(heading);
+  if (!valid_heading_reference(reference)) {
+    if (replace_reading(heading_, {std::nullopt, heading.timestamp, DataQuality::invalid})) data_changed();
+    return;
+  }
+  const bool changed = replace_reading(heading_, bearing_reading(heading)) || reference != reference_;
   reference_ = reference;
-  data_changed();
+  if (changed) data_changed();
 }
 
 void CompassGauge::draw(const Context& cr) const {
@@ -98,9 +102,7 @@ void CompassGauge::draw(const Context& cr) const {
     for (int bearing = 0; bearing < 360; bearing += 5) {
       const bool major = bearing % 30 == 0;
       const double angle = bearing - heading;
-      line(cr, polar(dial_center, 88.0, angle),
-           polar(dial_center, major ? 76.0 : 82.0, angle),
-           major ? 2.0 : 1.0, style.tick);
+      radial_tick(cr, dial_center, angle, 88.0, major ? 76.0 : 82.0, major ? 2.0 : 1.0, style.tick);
     }
 
     const std::array<std::string, 4> cardinals{"N", "E", "S", "W"};
@@ -137,8 +139,8 @@ void MarineAngleGauge::set_angle_deg(std::optional<double> angle) {
 }
 
 void MarineAngleGauge::set_angle_reading(Reading<double> angle) {
-  angle_ = validate_reading(angle, [](double value) { return std::abs(value) <= 180; });
-  data_changed();
+  if (replace_reading(angle_, validate_reading(angle, [](double value) { return std::abs(value) <= 180; })))
+    data_changed();
 }
 
 void MarineAngleGauge::set_limit_deg(double limit) {

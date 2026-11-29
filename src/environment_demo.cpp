@@ -73,6 +73,9 @@ public:
     for (auto* chart : {&tide_prediction_, &current_speed_prediction_, &current_set_prediction_}) {
       chart->set_window(coastal_history);
       chart->set_future_window(coastal_forecast);
+      chart->set_interaction_enabled(true);
+      chart->set_refresh_interval(250ms);
+      chart->set_clock_sources({{}, [this] { return wall_time(simulation_now()); }});
     }
     if (g_getenv("GTK_GAUGES_SHOW_WATER")) pages_.set_visible_child("water");
     for (auto age = std::chrono::minutes{coastal_history}; age > 0min; age -= 5min) {
@@ -91,7 +94,8 @@ private:
     pages_.add(grid, name, title);
   }
 
-  static void attach(Gtk::Grid& grid, Gtk::Widget& widget, int column, int row, int width = 1) {
+  void attach(Gtk::Grid& grid, gauges::GaugeWidget& widget, int column, int row, int width = 1) {
+    widget.set_refresh_scheduler(scheduler_);
     widget.set_hexpand(true);
     widget.set_vexpand(true);
     grid.attach(widget, column, row, width, 1);
@@ -113,12 +117,19 @@ private:
     const double wind = 13.6 + 2.9 * std::sin(t * 0.31) + 1.2 * std::sin(t * 1.3);
     const double sun = 1.0 + 0.24 * std::sin(t * 0.27) + 0.13 * std::cos(t * 0.49);
     air_history_.append_sample(time, air);
+    air_history_.advance_display_time(time);
     pressure_history_.append_sample(time, pressure);
+    pressure_history_.advance_display_time(time);
     humidity_history_.append_sample(time, humidity);
+    humidity_history_.advance_display_time(time);
     wind_history_.append_sample(time, wind);
+    wind_history_.advance_display_time(time);
     lux_history_.append_sample(time, 41000 * sun);
+    lux_history_.advance_display_time(time);
     solar_history_.append_sample(time, 510 * sun);
+    solar_history_.advance_display_time(time);
     depth_history_.append_sample(time, 9.4 + 1.7 * std::sin(t * 0.11) + 0.36 * std::cos(t * 0.78));
+    depth_history_.advance_display_time(time);
     if (time < start_) return;
     air_.set_reading(air);
     pressure_.set_reading(pressure);
@@ -182,20 +193,21 @@ private:
       if (reading.speed < previous.speed && reading.speed < next.speed)
         currents.push_back({stamp, reading.speed, reading.speed < 0.2 ? Event::slack_water : Event::current_minimum});
     }
-    const Chart::ForecastIssue issue{wall_time(now), wall_time(now + 2h)};
+    const Chart::ForecastIssue issue{wall_time(now), wall_time(now + 45min)};
     tide_prediction_.set_predictions(issue, tide, tides);
     current_speed_prediction_.set_predictions(issue, speed, currents);
     current_set_prediction_.set_predictions(issue, direction);
   }
 
+  Clock::time_point simulation_now() const {
+    // Advance coastal forecast time by one hour per minute of wall time.
+    return start_ + (Clock::now() - start_) * 60;
+  }
+
   bool update() {
-    // Replay an hour of simulation per minute of wall time.
-    const auto now = start_ + (Clock::now() - start_) * 60;
+    const auto now = simulation_now();
     add_history(now);
     record_coastal_observation(now);
-    const auto display = wall_time(now);
-    for (auto* chart : {&tide_prediction_, &current_speed_prediction_, &current_set_prediction_})
-      chart->advance_display_time(display);
     if (now >= next_issue_) {
       refresh_coastal_forecast(now);
       next_issue_ = now + 1h;
@@ -203,6 +215,7 @@ private:
     return true;
   }
 
+  std::shared_ptr<gauges::RefreshScheduler> scheduler_ = std::make_shared<gauges::RefreshScheduler>();
   Gtk::Box root_{Gtk::Orientation::VERTICAL};
   Gtk::StackSwitcher navigation_;
   Gtk::Stack pages_;

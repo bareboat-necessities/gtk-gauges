@@ -1,6 +1,7 @@
 #include "showcase_support.hpp"
 #include "ins_gauges.hpp"
 
+#include <array>
 #include <chrono>
 #include <cmath>
 
@@ -12,7 +13,7 @@ using Clock = std::chrono::steady_clock;
 
 class InsDemo final : public Gtk::Window {
 public:
-  InsDemo() {
+  InsDemo() : root_(Gtk::Orientation::VERTICAL) {
     set_title("Marine INS Instruments");
     set_default_size(1050, 805);
     gauges::showcase::set_widget_css(*this, "window { background-color: #0b1015; }");
@@ -21,7 +22,22 @@ public:
     grid_.set_row_spacing(10);
     grid_.set_column_spacing(10);
     grid_.set_column_homogeneous(true);
-    set_child(grid_);
+    root_.append(grid_);
+    grid_.set_vexpand(true);
+    root_.append(controls_);
+    controls_.set_margin_start(12);
+    controls_.set_margin_bottom(12);
+    controls_.set_spacing(8);
+    controls_.append(replay_);
+    controls_.append(seek_back_);
+    controls_.append(live_);
+    for (auto* button : {&replay_, &seek_back_, &live_}) {
+      gauges::showcase::set_widget_css(*button, R"(
+        button { background: #12171c; color: #c9d4de; border-color: #343e49; box-shadow: none; }
+        button:hover, button:focus-visible { background: #20384b; color: #f1f5f9; border-color: #38a9fa; }
+      )");
+    }
+    set_child(root_);
 
     attach(horizon_, 0, 0, 2);
     attach(wave_, 2, 0, 2);
@@ -37,13 +53,41 @@ public:
     const auto now = Clock::now();
     next_sample_ = now - 20s;
     heave_.set_vertical_range(-0.75, 0.75);
-    for (auto* chart : {&heave_, &yaw_, &sway_, &surge_}) chart->set_refresh_interval(40ms);
+    horizon_.set_refresh_interval(40ms);
+    wave_.set_refresh_interval(125ms);
+    rate_.set_refresh_interval(80ms);
+    for (auto* chart : charts_) {
+      chart->set_refresh_interval(40ms);
+      chart->set_history_retention(2min);
+      chart->set_sample_capacity(24001);
+      chart->set_interaction_enabled(true);
+    }
+    replay_.signal_clicked().connect([this] {
+      for (auto* chart : charts_) {
+        chart->set_clock_mode(gauges::TimeSeriesChart::ClockMode::replay);
+        if (chart->replay_running()) chart->pause_replay();
+        else chart->resume_replay();
+      }
+    });
+    seek_back_.signal_clicked().connect([this] {
+      for (auto* chart : charts_) {
+        chart->set_clock_mode(gauges::TimeSeriesChart::ClockMode::replay);
+        chart->seek(chart->monotonic_display_time().value_or(Clock::now()) - 5s);
+      }
+    });
+    live_.signal_clicked().connect([this] {
+      for (auto* chart : charts_) {
+        chart->set_clock_mode(gauges::TimeSeriesChart::ClockMode::live);
+        chart->reset_view();
+      }
+    });
     update();
     Glib::signal_timeout().connect(sigc::mem_fun(*this, &InsDemo::update), 40);
   }
 
 private:
-  void attach(Gtk::Widget& gauge, int column, int row, int width) {
+  void attach(gauges::GaugeWidget& gauge, int column, int row, int width) {
+    gauge.set_refresh_scheduler(scheduler_);
     gauge.set_hexpand(true);
     gauge.set_vexpand(true);
     grid_.attach(gauge, column, row, width, 1);
@@ -77,11 +121,14 @@ private:
       add_sample(next_sample_);
       next_sample_ += std::chrono::milliseconds{5};
     }
-    for (auto* chart : {&heave_, &yaw_, &sway_, &surge_}) chart->refresh(now);
     return true;
   }
 
+  std::shared_ptr<gauges::RefreshScheduler> scheduler_ = std::make_shared<gauges::RefreshScheduler>();
+  Gtk::Box root_;
   Gtk::Grid grid_;
+  Gtk::Box controls_{Gtk::Orientation::HORIZONTAL};
+  Gtk::Button replay_{"Play / pause replay"}, seek_back_{"Back 5 s"}, live_{"Live"};
   gauges::ArtificialHorizonGauge horizon_;
   gauges::WaveDirectionGauge wave_;
   gauges::RateOfTurnGauge rate_;
@@ -89,6 +136,7 @@ private:
   gauges::MotionChart yaw_{Motion::yaw};
   gauges::MotionChart sway_{Motion::sway};
   gauges::MotionChart surge_{Motion::surge};
+  const std::array<gauges::MotionChart*, 4> charts_{&heave_, &yaw_, &sway_, &surge_};
   const Clock::time_point start_ = Clock::now();
   Clock::time_point next_sample_;
 };

@@ -68,9 +68,24 @@ compass.set_heading_reading({274.0, gauges::ReadingClock::now(), gauges::DataQua
 
 Apply the same `GaugeTheme` to multiple gauges or derive independent palettes. It controls faces, borders, fonts, port/starboard, quality and forecast colors. `set_scale_style()`, horizon and rate limits, zones and chart options control instrument configuration. Applying `GaugeTheme` leaves scale and calibration unchanged. Keep calibration and unit conversion of incoming sensor data in the host.
 
-Numeric and optional setters remain available. `std::nullopt` shows unavailable data and zero is a valid measurement wherever its physics allow. Rich setters use `Reading<T>` with a monotonic acquisition timestamp and a quality of `valid`, `estimated`, `stale`, `unavailable`, or `invalid`. Stale readings show a labeled last value where appropriate and hide their directional/position indicators. Forecast times use the system clock independently of freshness. Circular gauges retain the raw value, expose `displayed_value()` and `over_range()`, and clamp only the needle position. The legacy display policy also allows clamped numeric readouts. Out-of-range finite readings have a visible limit marker.
+Numeric and optional setters remain available. `std::nullopt` shows unavailable data and zero is a valid measurement wherever its physics allow. Rich setters use `Reading<T>` with a monotonic freshness timestamp (typically reception or acquisition in the same steady-clock domain) and a quality of `valid`, `estimated`, `stale`, `unavailable`, or `invalid`. Stale readings show a labeled last value where appropriate and hide their directional/position indicators. Forecast times use the system clock independently of freshness. Circular gauges retain the raw value, expose `displayed_value()` and `over_range()`, and clamp only the needle position. The legacy display policy also allows clamped numeric readouts. Out-of-range finite readings have a visible limit marker.
 
-Call `refresh()` on a single host dashboard timeout when using freshness or a minimum refresh interval. GTK coalesces ordinary redraws. A positive `set_refresh_interval()` defers painting and retains every accepted chart observation. The INS showcase ingests 200 Hz samples in chronological batches and limits chart display updates to 25 Hz.
+## Refresh scheduling
+
+Standalone setters work without a polling callback. A zero refresh interval uses GTK frame coalescing. A positive interval limits data-driven draw requests and schedules the trailing update even if ingestion stops. Staleness transitions, chart clocks, forecast validity and cache settlement also generate redraw deadlines. Unmapped gauges suspend their deadlines and paint current state when remapped. Configuration, input and GTK layout changes can request their own frames.
+
+Share a `RefreshScheduler` when a window has several gauges. Each attached gauge retains the scheduler. A scheduler owns one GLib source in GTK's default main context and arms it for the earliest deadline. Pending deadlines from multiple gauges can be served in one dispatch. A scheduler with an empty queue does no periodic work. Pass an empty pointer to detach a gauge and resume standalone scheduling. `WindInstrumentPanel` forwards its scheduler and interval settings to its three child instruments. Independent windows can use independent schedulers.
+
+```cpp
+auto dashboard_refresh = std::make_shared<gtk_gauges::RefreshScheduler>();
+heave.set_refresh_scheduler(dashboard_refresh);
+compass.set_refresh_scheduler(dashboard_refresh);
+heave.set_refresh_interval(40ms);
+compass.set_refresh_interval(100ms);
+// Append every INS sample. The 200 Hz input stream and 25 Hz paint requests are separate.
+```
+
+`refresh(now)` remains available for a one-frame freshness override and for older hosts. Remove refresh-only polling when migrating to deadlines. Use `RenderScope` at the start of a custom drawing handler derived directly from `GaugeWidget` so the widget can collect freshness and other deadlines from the frame. `CircularGauge` and `MarineGauge` already do this.
 
 ## Marine conventions
 
@@ -91,9 +106,23 @@ The horizon keeps its linear pitch projection by default at 2.3 design pixels pe
 
 `set_display_unit()` controls environmental presentation. Inputs use the metric's native unit (°C, hPa, percent, kn, lx, W/m², m, or degrees). Supported alternatives are °F, kPa, inHg, m/s, km/h and ft. The chart keeps its original samples and transforms display values at render time. A unit change clears a fixed scale so it can be set again in the new displayed units.
 
-## History and forecasts
+## Chart clocks and history
 
-Live charts accept monotonic samples through `append_sample()`. UTC histories and forecasts use `append_observation()` and `set_predictions()`. Each chart uses one time domain at a time. The newest observation is replaced on equal timestamp and older observations are rejected. Missing or invalid values break the trace and continuous yaw unwraps only between adjacent valid samples. A true intersample rotation of 180° is ambiguous and the implementation chooses the positive direction on a tie. History is bounded by both the chart's time window and sample capacity. The default cap is 12,000 samples and the supported maximum is 250,000. Decimation preserves first, last and extrema per device-pixel column for each continuous segment. Original history and predictions are independent of rendering resolution.
+Each chart binds to the steady time domain through `append_sample()` and `set_forecast()`, or to UTC instants through `append_observation()` and `set_predictions()`. Mixing domains returns false. `clear()` releases the domain and data. The display clock, observation timestamp, and steady measurement freshness timestamp have separate roles.
+
+| Mode | Display time and control |
+| --- | --- |
+| Live (default) | Reads the chart's steady or system clock. Observations can arrive later than their timestamps. The viewport advances as relevant data ages and forecasts activate or expire. |
+| Manual | `advance_display_time()` selects manual mode and sets the cursor. Subsequent manual calls allow equal or later timestamps. Input does not move the cursor. |
+| Replay | Select `ClockMode::replay`, then `seek()` in either direction. `resume_replay(rate)` advances from a steady-time anchor. `pause_replay()` holds the cursor. Seeking beyond retention shows whatever intersects the selected window, or **NO DATA** when the window is empty. |
+
+Choose manual time or inject `ClockSources` for fixtures and controlled hosts. With the default clocks, steady chart times use `ReadingClock::now()` and absolute chart times use `system_clock`. A live UTC chart observes wall-clock corrections and reevaluates forecasts against the corrected instant. An idle absolute forecast axis rechecks within a minute. A time-zone or DST change only affects local display labels. During replay, elapsed steady time drives the cursor even for UTC data. A manual or paused replay frame is independent of wall-clock corrections. Return to steady/UTC live operation with `set_clock_mode(ClockMode::live)`.
+
+History retention defaults to the configured history window and can be set independently with `set_history_retention()`. Duration is measured back from the newest retained observation. Capacity defaults to 12,000 and is limited to 250,000 samples. Cursor movements do not evict observations. Same-timestamp readings replace existing ones. Steady samples arrive in order. UTC observations may be inserted or replaced out of order within the retention period and cap. Missing or invalid values break a line. Continuous yaw unwraps between adjacent valid samples and chooses the positive direction for a 180° tie. Bearings use a fixed 0–360° axis and split at north.
+
+`set_vertical_range()` fixes the axis in display units. Environmental unit changes rebuild affected summaries and clear the fixed range. A subclass of `TimeSeriesChart` with stateful `display_value()` should call `invalidate_display_projection()` after changing its projection.
+
+## Coastal forecasts
 
 ```cpp
 using Chart = gtk_gauges::TimeSeriesChart;
@@ -102,17 +131,25 @@ gtk_gauges::EnvironmentalChart tide(gtk_gauges::EnvironmentalMetric::tide_elevat
 tide.set_tide_datum("MLLW");
 tide.set_window(2h);
 tide.set_future_window(22h);
-
-const auto now = std::chrono::time_point_cast<Chart::TimePoint::duration>(
-    std::chrono::system_clock::now());
-tide.append_observation(now, observed_elevation);
+tide.append_observation(observed_at, observed_elevation);
 tide.set_predictions({forecast_generated_at, forecast_expiry}, supplied_predictions, supplied_events);
-tide.advance_display_time(now);
 ```
 
-An issue has separate generation and expiration instants. Its predictions carry actual validity times and optional events carry time, value, and kind (high/low tide, maximum/minimum current, slack water). Supply these from your forecast source or compute them in the host. Prediction samples and events are bounded independently of observations. A replacement with invalid ordering or metadata leaves the previous issue intact. Forecast lines are dashed and future shading starts at **NOW**. Lines that cross the viewport edges are clipped between adjacent predictions, preserving missing-data gaps and bearing wraps. Observations continue to update while a forecast is active or after it expires. The legacy `set_forecast(now, horizon, points)` retains monotonic input support and expires at the last valid-time timestamp of the issue. Forecast-oriented environmental presets default to 2 hours of observations and 22 hours of predictions. Other environmental charts default to 1 hour, and motion charts to 20 seconds.
+An issue becomes eligible at `generated_at` and stops being usable at the exclusive `expires_at` cutoff or when its supplied coverage ends. The generation and expiry cutoffs govern when the issue may be used. Individual prediction timestamps govern where values are plotted and can extend beyond the issue's freshness cutoff. Values must have strictly increasing timestamps at or after generation. Events must lie within coverage and have valid values and kinds. Invalid or older replacement issues leave existing state intact. A new future-generated issue can sit behind the previously applicable issue until generation. The chart retains at most two issues. A newer applicable issue supersedes its predecessor, including after the newer issue expires. The legacy monotonic `set_forecast()` uses coverage rather than a separate issue expiry.
 
-Use `advance_display_time()` to advance the viewport even while no measurements arrive. It rejects backward steps and clock-domain changes. Supply a monotonic time stream, or call `clear()` and reinitialize the chart after a deliberate timeline reset. Absolute chart labels follow the host's daylight-saving offsets at each displayed instant. `set_vertical_range()` sets scale in display units. Wrapped bearings have a fixed 0–360° scale and split at north.
+The chart can show a forecast before any observations and continues to accept delayed observations. It shades the future, clips predictions at the present and visible window edges, and uses shortest-path interpolation for wrapped bearings. Missing predictions break the line. Before activation and after expiry, the legend identifies the issue's condition. Tide and current presets use two hours of observations and a 22-hour prediction window. The **Water** showcase runs a simulated UTC clock to demonstrate expiry and issue replacement.
+
+## Inspection, zoom and pan
+
+Call `set_interaction_enabled(true)` to enable pointer, touch and keyboard interaction. Hover or tap inside the trace to inspect. Drag or scroll horizontally to pan, and use a vertical scroll or pinch to zoom. The arrow keys move the cursor, + and − zoom, and Home, Escape or a double tap reset the viewport. INS charts retain two minutes so a zoomed or panned view can show individual motion peaks.
+
+`inspect_at()` returns a timestamped value with measured/predicted and interpolation flags. Between connected measured samples the cursor reports the nearest original reading and its timestamp. Between connected predictions it reports a labeled interpolation, including a wrapped set bearing. Inspection does not bridge missing samples. `zoom_view()`, `pan_view()` and `reset_view()` are also available to host controls. The viewport clamps to retained or currently relevant time. It returns to the configured clock window after 30 seconds by default. Use `set_return_to_live_after()` to change the delay or set zero for a persistent view. Resetting the viewport keeps the selected clock mode. A historical viewport does not pause ingestion or the display clock.
+
+## Rendering and cache behavior
+
+Chart samples and predictions retain their timestamps and values independently of the renderer. A 32-sample index maintains projected extrema and their source positions. Axis fitting visits block summaries. Dense, unbroken blocks within one pixel column contribute their original first, minimum, maximum and last points in time order. Partial blocks, mixed-quality runs, sparse samples and wrapped bearings are checked sample by sample when required. Normal append/eviction is amortized constant time. Arbitrary UTC backfill and display-unit changes can rebuild the index. Rendering preparation is O(log N + V/32 + K) for V visible samples and K individually visited samples or emitted representatives. Gaps, bearing transitions and sparse data can make K proportional to V. Index storage is O(N/32). See [benchmark methodology](benchmarks/README.md).
+
+Circular faces can reuse a nearby-sized image for short resize bursts. A one-shot redraw rebuilds the final-sized face after 90 ms of quiet. Device scale, theme and scale configuration invalidate caches. Other static panel layers rebuild immediately when allocation or device scale changes. A cache holds at most 4 MiB per gauge. Beyond that limit the widget draws directly. Reusable letterboxing, radial ticks, text and scale mapping are available in the installed drawing and measurement headers.
 
 ## GTK threading and ownership
 
@@ -133,14 +170,15 @@ delivery = dispatcher.connect([&] {
 // before destroying the dispatcher and the widgets it updates.
 ```
 
-A single host-owned refresh callback can serve all gauges. No per-widget timer or display-wide styling is installed. Sensor acquisition, networking, decoding, forecasts and estimation live in host applications. Some accessibility descriptions contain the same labels and values used for the visible readout.
+Sensor acquisition, networking, decoding, forecasts and estimation live in host applications. Widgets cancel their deadlines when unmapped or destroyed. Their scheduler retains no ownership of the widgets. Accessible text updates when its rendered value changes.
 
 ## Compatibility
 
 - The canonical namespace is `gtk_gauges`. Existing global aliases for `CircularGauge`, the wind widgets, and `SailTheme` are retained. Include the GTK headers your code uses directly. Rebuild C++ consumers against the new headers and library.
 - `MarineTheme` is an alias of `GaugeTheme`. Existing `SailTheme` and `CircularGauge::Theme` remain adapters. For independent scale and appearance changes, use `set_scale_style()` and `apply_theme(const GaugeTheme&)`. Subclasses whose scale rendering depends on additional state should call `invalidate_face()` when it changes.
 - A new circular instrument starts unavailable until the first reading. AWA now wraps. Invalid tank percentages, humidity, confidence and negative wind speeds no longer appear as valid endpoint values. Adapter methods preserve existing unit and sign conventions.
-- Forecast-specific history presets use a shorter default observation window. Set the past and future spans explicitly for other layouts.
+- Replays and tests that previously relied on the newest sample acting as the display time should call `advance_display_time()` or select replay and seek explicitly. A deliberate backward manual timestamp can be set by leaving manual mode and selecting it again, or by using replay.
+- Forecast-specific presets keep a short observation window and a longer prediction window. Set both spans explicitly for other layouts.
 
 ## Tests and benchmark
 

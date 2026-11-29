@@ -69,6 +69,8 @@ public:
   void set_wind(double awa_deg, double aws_kn);
   void set_wind_readings(Reading<double> angle, Reading<double> speed);
   void set_stale_timeout(ReadingClock::duration timeout);
+  void set_refresh_scheduler(std::shared_ptr<RefreshScheduler> scheduler);
+  void set_refresh_intervals(ReadingClock::duration angle, ReadingClock::duration speed);
   void refresh(ReadingClock::time_point now = ReadingClock::now());
 
 private:
@@ -76,10 +78,18 @@ private:
   WindSpeedGauge speed_;
 
   void snapshot_vfunc(const Glib::RefPtr<Gtk::Snapshot>& snapshot) override;
-  void update_readout(ReadingClock::time_point now);
+  class Readout : public GaugeWidget {
+  public:
+    Readout(const WindAngleGauge& angle, const WindSpeedGauge& speed);
+    void update() { data_changed(); }
+    void apply(const GaugeTheme& theme) { set_palette(theme); }
+  private:
+    void draw(const Context& cr, int width, int height);
+    const WindAngleGauge& angle_;
+    const WindSpeedGauge& speed_;
+  };
 
-  Gtk::Label readout_;
-  ReadingClock::duration stale_timeout_{};
+  Readout readout_{angle_, speed_};
   SailTheme theme_;
 };
 

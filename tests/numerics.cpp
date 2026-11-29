@@ -3,15 +3,117 @@
 #include "marine_drawing.hpp"
 #include "measurement.hpp"
 #include "test_support.hpp"
+#include "trace_index.hpp"
 
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <deque>
+#include <random>
 #include <vector>
 
 using namespace gtk_gauges;
 using namespace std::chrono_literals;
+
+namespace {
+using Point = std::optional<detail::TracePoint>;
+
+// Reference reducer over consecutive nonmissing samples in one column.
+std::vector<Point> reference(const std::deque<Point>& points, std::size_t first, std::size_t last) {
+  std::vector<Point> output;
+  for (std::size_t i = first; i < last;) {
+    if (!points[i]) {
+      if (!output.empty() && output.back()) output.push_back({});
+      ++i;
+      continue;
+    }
+    const auto pixel = std::floor(points[i]->x);
+    const auto begin = i;
+    auto minimum = i, maximum = i;
+    while (++i < last && points[i] && std::floor(points[i]->x) == pixel) {
+      if (points[i]->value < points[minimum]->value) minimum = i;
+      if (points[i]->value > points[maximum]->value) maximum = i;
+    }
+    std::array indices{begin, minimum, maximum, i - 1};
+    std::sort(indices.begin(), indices.end());
+    for (auto it = indices.begin(), end = std::unique(indices.begin(), indices.end()); it != end; ++it)
+      output.push_back(points[*it]);
+  }
+  return output;
+}
+
+void indexed_traces() {
+  constexpr double extreme = std::numeric_limits<double>::max();
+  std::mt19937 random(1234);
+  for (const auto count : {1000, 10000, 50000, 100000, 250000}) {
+    for (int dataset = 0; dataset < 5; ++dataset) {
+      std::deque<Point> points;
+      detail::TraceIndex index;
+      double x = 0;
+      const auto value_at = [&](std::size_t i) -> std::optional<double> {
+        return points[i] ? std::optional{points[i]->value} : std::nullopt;
+      };
+      for (int i = 0; i < count + 113; ++i) {
+        x += dataset == 1 ? 0.004 * (random() % 40 + 1) : dataset == 2 ? 7.0 : 100.0 / count;
+        double value = dataset == 3 ? i * 1.2 : static_cast<int>(random() % 31) - 15.0;
+        if (i % 1207 == 0) value = extreme;
+        if (i % 1213 == 0) value = -extreme;
+        const bool gap = dataset == 4 && (i % 47 == 0 || i % 1200 < 100);
+        points.push_back(gap ? std::nullopt : Point{detail::TracePoint{x, value}});
+        index.append(points.size() - 1, value_at(points.size() - 1));
+        if (i % 317 == 0) {
+          points.back() = detail::TracePoint{x, -77};
+          index.replace_last(points.size(), value_at);
+        }
+        if (points.size() > static_cast<std::size_t>(count)) {
+          points.pop_front();
+          index.pop_front();
+        }
+      }
+      for (const auto& [first, last] : std::array{
+          std::pair<std::size_t, std::size_t>{0, points.size()}, std::pair{points.size() / 7, points.size() / 3}}) {
+        double low = extreme, high = -extreme;
+        const auto include = [&](std::optional<double> value) {
+          if (value) {
+            low = std::min(low, *value);
+            high = std::max(high, *value);
+          }
+        };
+        index.visit(first, last, [&](const auto& block, std::size_t) {
+          if (block.valid) {
+            include(block.minimum);
+            include(block.maximum);
+          }
+          return true;
+        }, [&](std::size_t i) { include(value_at(i)); });
+        const auto expected = reference(points, first, last);
+        double reference_low = extreme, reference_high = -extreme;
+        for (const auto& point : expected) {
+          if (point) {
+            reference_low = std::min(reference_low, point->value);
+            reference_high = std::max(reference_high, point->value);
+          }
+        }
+        CHECK(low == reference_low && high == reference_high);
+        std::vector<Point> actual;
+        detail::decimate_trace(1.0, false, [&](const auto& consume) {
+          index.visit_decimated(first, last,
+              [&](std::size_t a, std::size_t b) {
+                return points[a] && points[b] && std::floor(points[a]->x) == std::floor(points[b]->x);
+              }, [&](std::size_t i) { consume(points[i]); });
+        }, [&](Point point) { actual.push_back(point); });
+        CHECK(actual.size() == expected.size());
+        for (std::size_t i = 0; i < actual.size(); ++i) {
+          CHECK(actual[i].has_value() == expected[i].has_value());
+          if (actual[i]) CHECK(actual[i]->x == expected[i]->x && actual[i]->value == expected[i]->value);
+        }
+      }
+    }
+  }
+}
+
+} // namespace
 
 int main() {
   constexpr auto maximum = std::numeric_limits<double>::max();
@@ -57,6 +159,11 @@ int main() {
   CHECK(!convert_environmental_value(Metric::tide_elevation, Unit::feet, maximum));
   CHECK(!convert_environmental_value(Metric::pressure, Unit::native, 0));
   CHECK(convert_environmental_value(Metric::current_direction, Unit::native, -1) == 359);
+
+  CHECK(finite_reading({5, now, static_cast<DataQuality>(100)}).quality == DataQuality::invalid);
+  CHECK(drawing::fit_box(600, 200, 420, 200).to_design({90, 50}).x == 0);
+  CHECK(drawing::fit_box(nan, 200, 420, 200).scale == 0);
+  indexed_traces();
 
   const auto north = drawing::polar({0, 0}, 10, 0);
   const auto starboard = drawing::polar({0, 0}, 10, 90);

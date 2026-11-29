@@ -1,14 +1,18 @@
 #pragma once
 
 #include "marine_gauges.hpp"
+#include "trace_index.hpp"
 
 #include <chrono>
 #include <cstddef>
 #include <deque>
+#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
+#include <variant>
+#include <gtkmm/eventcontroller.h>
 
 namespace gtk_gauges {
 
@@ -18,6 +22,11 @@ public:
   using WallTime = std::chrono::time_point<std::chrono::system_clock, TimePoint::duration>;
   using Seconds = std::chrono::duration<double>;
   enum class Scale { automatic, symmetric_zero, continuous_degrees, bearing_degrees };
+  enum class ClockMode { live, manual, replay };
+  struct ClockSources {
+    std::function<TimePoint()> monotonic;
+    std::function<WallTime()> absolute;
+  };
   enum class Accent { blue, green, amber };
 
   struct Options {
@@ -32,21 +41,54 @@ public:
   };
 
   explicit TimeSeriesChart(Options options);
+  ~TimeSeriesChart() override;
 
-  // Older observations are rejected. A matching timestamp replaces the newest
-  // observation, and a missing reading breaks the trace.
+  using Timestamp = std::variant<TimePoint, WallTime>;
+  struct Inspection {
+    Timestamp time;
+    double value;
+    bool predicted;
+    bool interpolated;
+  };
+
+  void set_interaction_enabled(bool enabled);
+  void set_return_to_live_after(Seconds delay);
+  bool zoom_view(double factor, double anchor_fraction = 0.5);
+  bool pan_view(double fraction);
+  void reset_view();
+  bool following_clock() const;
+  std::optional<Inspection> inspect_at(TimePoint time) const;
+  std::optional<Inspection> inspect_at(WallTime time) const;
+
+  // Monotonic samples are ordered. UTC observations may be backfilled within
+  // retention. Matching timestamps replace readings; missing values break the trace.
   virtual bool append_sample(TimePoint time, std::optional<double> value);
   bool append_observation(WallTime time, std::optional<double> value);
   bool append_observation_reading(WallTime time, Reading<double> value);
   void set_window(Seconds duration);
   void set_future_window(Seconds duration);
+  // Retention defaults to the configured history window. A longer retention
+  // enables inspection and replay outside that window.
+  void set_history_retention(Seconds duration);
   void set_sample_capacity(std::size_t capacity);
   bool set_vertical_range(double low, double high);
   void clear_vertical_range();
   void clear();
 
+  void set_clock_mode(ClockMode mode);
+  ClockMode clock_mode() const { return clock_mode_; }
+  void set_clock_sources(ClockSources sources);
+  std::optional<TimePoint> monotonic_display_time() const;
+  std::optional<WallTime> absolute_display_time() const;
+
+  // Selects manual mode; subsequent calls in that mode must be nondecreasing.
   bool advance_display_time(TimePoint now);
   bool advance_display_time(WallTime now);
+  bool seek(TimePoint time);
+  bool seek(WallTime time);
+  bool resume_replay(double rate = 1.0);
+  void pause_replay();
+  bool replay_running() const { return replay_running_; }
 
   struct TimedValue {
     TimePoint time;
@@ -80,6 +122,7 @@ public:
 protected:
   virtual std::optional<double> prepare_value(std::optional<double> value) const;
   virtual std::optional<double> display_value(std::optional<double> value) const;
+  void invalidate_display_projection();
   void set_display_units(std::string unit);
   void set_axis_reference(std::string reference);
 
@@ -97,11 +140,36 @@ private:
     std::optional<TimePoint> expires;
     std::vector<Sample> samples;
     std::vector<ForecastEvent> events;
+    detail::TraceIndex index;
   };
 
+  std::optional<double> plot_value(const Sample& sample) const;
+  void rebuild_history_index();
+  void build_forecast_index(Forecast& forecast);
   bool accepts_domain(Domain domain) const;
   bool append(Domain domain, TimePoint time, Reading<double> reading);
   bool advance(Domain domain, TimePoint now);
+  bool seek(Domain domain, TimePoint time);
+  TimePoint monotonic_now() const;
+  const Forecast* forecast_at(TimePoint now) const;
+  bool forecast_active(const Forecast* forecast, TimePoint now) const;
+  void plan_clock_redraw(TimePoint now) const;
+  static constexpr double chart_width = 420, chart_height = 200;
+  static constexpr double left = 65, right = 398, top = 43, bottom = 161;
+  struct View {
+    long double first;
+    long double last;
+    long double span() const { return last - first; }
+  };
+  View viewport(TimePoint now) const;
+  TimePoint clamp_view_start(TimePoint first, TimePoint now) const;
+  TimePoint shift_time(TimePoint time, long double seconds) const;
+  void touch_view();
+  std::optional<Inspection> inspect(TimePoint time, TimePoint now) const;
+  std::optional<double> interpolate(const Sample& a, const Sample& b, double fraction) const;
+  std::optional<double> pointer_fraction(double x, double y) const;
+  void move_cursor(std::optional<double> fraction);
+  void detach_controllers();
   Sample make_sample(TimePoint time, std::optional<double> value, const Sample* anchor,
                      DataQuality quality = DataQuality::valid) const;
   const Sample* anchor_at(TimePoint time) const;
@@ -113,13 +181,31 @@ private:
   Options options_;
   Seconds window_{20.0};
   Seconds future_window_{};
+  std::optional<Seconds> retention_;
   std::size_t capacity_ = 12000;
   std::deque<Sample> samples_;
+  std::optional<Sample> retention_anchor_;
+  detail::TraceIndex history_index_;
   std::optional<Forecast> forecast_;
-  std::optional<TimePoint> now_;
+  std::optional<Forecast> previous_forecast_;
+  std::optional<TimePoint> cursor_;
+  TimePoint replay_origin_{};
+  double replay_rate_ = 1.0;
+  bool manual_set_ = false;
+  bool replay_running_ = false;
+  ClockMode clock_mode_ = ClockMode::live;
+  ClockSources sources_;
   std::optional<std::pair<double, double>> fixed_range_;
   std::string reference_;
   Domain domain_ = Domain::unset;
+  std::optional<TimePoint> view_start_;
+  double view_scale_ = 1.0;
+  Seconds return_delay_{30.0};
+  std::optional<TimePoint> return_at_;
+  std::optional<double> cursor_fraction_;
+  std::vector<Glib::RefPtr<Gtk::EventController>> controllers_;
+  double drag_offset_ = 0.0;
+  double pinch_scale_ = 1.0;
 };
 
 } // namespace gtk_gauges

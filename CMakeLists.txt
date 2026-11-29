@@ -12,6 +12,7 @@ pkg_check_modules(GTK_GAUGES_GTKMM REQUIRED IMPORTED_TARGET gtkmm-4.0)
 
 add_library(gtk_gauges STATIC
   src/gauge_widget.cpp
+  src/refresh_scheduler.cpp
   src/circular_gauge.cpp
   src/wind_instrument.cpp
   src/marine_drawing.cpp
@@ -21,6 +22,7 @@ add_library(gtk_gauges STATIC
   src/ins_gauges.cpp
   src/motion_chart.cpp
   src/time_series_chart.cpp
+  src/chart_interaction.cpp
   src/environment_gauges.cpp
 )
 add_library(gtk_gauges::gtk_gauges ALIAS gtk_gauges)
@@ -63,13 +65,16 @@ install(TARGETS gtk_gauges EXPORT gtk_gaugesTargets)
 install(FILES
   src/gtk_gauges.hpp
   src/gauge_widget.hpp
+  src/refresh_scheduler.hpp
   src/measurement.hpp
   src/theme.hpp
   src/circular_gauge.hpp
   src/wind_instrument.hpp
   src/marine_gauges.hpp
+  src/marine_drawing.hpp
   src/ins_gauges.hpp
   src/time_series_chart.hpp
+  src/trace_index.hpp
   src/environment_gauges.hpp
   DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/gtk-gauges"
 )
@@ -91,7 +96,8 @@ include(CTest)
 if(BUILD_TESTING)
   add_executable(gtk_gauges_numerics tests/numerics.cpp)
   add_executable(gtk_gauges_render_tests tests/render.cpp)
-  foreach(test_target IN ITEMS gtk_gauges_numerics gtk_gauges_render_tests)
+  add_executable(gtk_gauges_scheduling tests/scheduling.cpp)
+  foreach(test_target IN ITEMS gtk_gauges_numerics gtk_gauges_render_tests gtk_gauges_scheduling)
     target_link_libraries(${test_target} PRIVATE gtk_gauges::gtk_gauges)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
       target_compile_options(${test_target} PRIVATE -Wall -Wextra -Wpedantic)
@@ -100,8 +106,10 @@ if(BUILD_TESTING)
   add_test(NAME numerics COMMAND gtk_gauges_numerics)
   add_test(NAME render COMMAND gtk_gauges_render_tests)
   add_test(NAME render_hidpi COMMAND gtk_gauges_render_tests)
-  set_tests_properties(render render_hidpi PROPERTIES ENVIRONMENT "G_DEBUG=fatal-criticals;GSK_RENDERER=cairo")
-  set_property(TEST render_hidpi APPEND PROPERTY ENVIRONMENT
+  add_test(NAME scheduling COMMAND gtk_gauges_scheduling)
+  add_test(NAME scheduling_hidpi COMMAND gtk_gauges_scheduling)
+  set_tests_properties(render render_hidpi scheduling scheduling_hidpi PROPERTIES ENVIRONMENT "G_DEBUG=fatal-criticals;GSK_RENDERER=cairo")
+  set_property(TEST render_hidpi scheduling_hidpi APPEND PROPERTY ENVIRONMENT
     "GDK_SCALE=2" "GTK_GAUGES_EXPECT_HIDPI=1")
   if(GTK_GAUGES_BUILD_DEMOS)
     foreach(demo IN ITEMS wind_demo marine_demo ins_demo environment_demo)
