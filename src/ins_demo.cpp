@@ -1,3 +1,4 @@
+#include "showcase_support.hpp"
 #include "ins_gauges.hpp"
 
 #include <chrono>
@@ -14,10 +15,7 @@ public:
   InsDemo() {
     set_title("Marine INS Instruments");
     set_default_size(1050, 805);
-    add_css_class("ins-demo");
-    const auto css = Gtk::CssProvider::create();
-    css->load_from_data(".ins-demo { background-color: #0b1015; }");
-    Gtk::StyleContext::add_provider_for_display(get_display(), css, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    gauges::showcase::set_widget_css(*this, "window { background-color: #0b1015; }");
 
     grid_.set_margin(12);
     grid_.set_row_spacing(10);
@@ -33,13 +31,15 @@ public:
     attach(sway_, 0, 2, 3);
     attach(surge_, 3, 2, 3);
 
+    using namespace std::chrono_literals;
     rate_.set_limit_deg_per_min(90.0);
+    horizon_.set_scale({.heave_limit_m = 1.25});
     const auto now = Clock::now();
-    for (int sample = 400; sample >= 1; --sample) {
-      add_sample(now - std::chrono::milliseconds{sample * 50});
-    }
+    next_sample_ = now - 20s;
+    heave_.set_vertical_range(-0.75, 0.75);
+    for (auto* chart : {&heave_, &yaw_, &sway_, &surge_}) chart->set_refresh_interval(40ms);
     update();
-    Glib::signal_timeout().connect(sigc::mem_fun(*this, &InsDemo::update), 50);
+    Glib::signal_timeout().connect(sigc::mem_fun(*this, &InsDemo::update), 40);
   }
 
 private:
@@ -73,7 +73,11 @@ private:
                            5.2 * std::cos(1.25 * t), heave_at(t)});
     wave_.set_direction_deg(54.0 + 18.0 * std::sin(0.14 * t), 92.0 + 4.0 * std::cos(0.12 * t));
     rate_.set_rate_deg_per_min(64.8 * std::cos(0.20 * t));
-    add_sample(now);
+    while (next_sample_ <= now) {
+      add_sample(next_sample_);
+      next_sample_ += std::chrono::milliseconds{5};
+    }
+    for (auto* chart : {&heave_, &yaw_, &sway_, &surge_}) chart->refresh(now);
     return true;
   }
 
@@ -86,11 +90,11 @@ private:
   gauges::MotionChart sway_{Motion::sway};
   gauges::MotionChart surge_{Motion::surge};
   const Clock::time_point start_ = Clock::now();
+  Clock::time_point next_sample_;
 };
 
 } // namespace
 
 int main(int argc, char** argv) {
-  auto app = Gtk::Application::create("org.bareboatnecessities.GtkGauges.InsDemo");
-  return app->make_window_and_run<InsDemo>(argc, argv);
+  return gtk_gauges::showcase::run<InsDemo>(argc, argv, "org.bareboatnecessities.GtkGauges.InsDemo");
 }
