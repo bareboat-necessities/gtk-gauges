@@ -348,10 +348,15 @@ void CurrentGauge::set_current(std::optional<double> speed_kn, std::optional<dou
 
 void CurrentGauge::set_current_readings(Reading<double> speed_kn, Reading<double> set_deg,
                                         HeadingReference reference) {
-  speed_ = nonnegative_reading(speed_kn);
-  set_deg_ = bearing_reading(set_deg);
+  const bool speed_changed = replace_reading(speed_, nonnegative_reading(speed_kn));
+  if (!valid_heading_reference(reference)) {
+    if (replace_reading(set_deg_, {std::nullopt, set_deg.timestamp, DataQuality::invalid}) || speed_changed)
+      data_changed();
+    return;
+  }
+  const bool changed = replace_reading(set_deg_, bearing_reading(set_deg)) || reference != reference_;
   reference_ = reference;
-  data_changed();
+  if (changed || speed_changed) data_changed();
 }
 
 bool CurrentGauge::set_speed_unit(EnvironmentalUnit unit) {

@@ -250,6 +250,18 @@ void chart_clocks_and_inspection() {
   CHECK(!chart.seek(steady));
 
   chart.set_interaction_enabled(true);
+  const auto uninspected = Snapshot(chart, 420, 200).hash();
+  auto* controllers = gtk_widget_observe_controllers(GTK_WIDGET(chart.gobj()));
+  for (guint i = 0; i < g_list_model_get_n_items(controllers); ++i) {
+    auto* controller = g_list_model_get_item(controllers, i);
+    if (GTK_IS_EVENT_CONTROLLER_MOTION(controller)) {
+      g_signal_emit_by_name(controller, "motion", 397.0, 100.0);
+      CHECK(Snapshot(chart, 420, 200).hash() != uninspected);
+      g_signal_emit_by_name(controller, "leave");
+    }
+    g_object_unref(controller);
+  }
+  g_object_unref(controllers);
   CHECK(chart.zoom_view(8) && !chart.following_clock());
   CHECK(chart.zoom_view(1000));
   CHECK(!chart.zoom_view(2) && !chart.zoom_view(nan));
