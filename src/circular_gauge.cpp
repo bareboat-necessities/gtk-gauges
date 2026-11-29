@@ -289,7 +289,7 @@ void CircularGauge::draw_face(const Context& cr, double cx, double cy, double r)
 }
 
 void CircularGauge::on_draw_gauge(const Context& cr, int width, int height) {
-  begin_render();
+  const RenderScope frame(*this);
   if (width <= 0 || height <= 0) return;
   if (legacy_style_access_) style_ = safe_style(style_);
   const double cx = width * 0.5;

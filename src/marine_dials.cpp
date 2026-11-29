@@ -55,7 +55,7 @@ void MarineGauge::transform(const Context& cr, int width, int height) const {
 }
 
 void MarineGauge::draw_panel(const Context& cr, int width, int height) {
-  begin_render();
+  const RenderScope frame(*this);
   if (width <= 0 || height <= 0) return;
   if (cache_panel_ && !static_matches(width, height)) {
     if (const auto layer = build_static(width, height)) {
