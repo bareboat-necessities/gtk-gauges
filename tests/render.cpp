@@ -365,6 +365,14 @@ void forecast_issue_history() {
   CHECK(chart.forecast_issue_count() == 1 && chart.forecast_sample_count() == 2);
   chart.clear_forecast();
   CHECK(chart.forecast_issue_count() == 0 && chart.forecast_sample_count() == 0 && !chart.inspect_at(target));
+  CHECK(chart.set_display_unit(EnvironmentalUnit::native));
+  CHECK(chart.set_forecast_retention({24h, 8, 8}));
+  CHECK(chart.set_predictions({t, t + 10h, t + 2h}, {{target, 22}}));
+  CHECK(chart.set_predictions({t, t + 10h, t + 1h}, {{target, 11}}));
+  CHECK(chart.seek(t) && !chart.inspect_at(target));
+  check_at(t + 1h, 11, t, t + 1h);
+  check_at(t + 2h, 22, t, t + 2h);
+  check_at(t + 1h, 11, t, t + 1h);
 }
 
 void batch_history_and_quality() {
