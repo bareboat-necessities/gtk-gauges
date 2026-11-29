@@ -31,6 +31,12 @@ public:
     controls_.append(replay_);
     controls_.append(seek_back_);
     controls_.append(live_);
+    for (auto* button : {&replay_, &seek_back_, &live_}) {
+      gauges::showcase::set_widget_css(*button, R"(
+        button { background: #12171c; color: #c9d4de; border-color: #343e49; box-shadow: none; }
+        button:hover, button:focus-visible { background: #20384b; color: #f1f5f9; border-color: #38a9fa; }
+      )");
+    }
     set_child(root_);
 
     attach(horizon_, 0, 0, 2);

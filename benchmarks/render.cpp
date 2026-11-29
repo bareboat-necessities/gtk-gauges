@@ -233,6 +233,18 @@ void mapped_dashboard(int count) {
   std::puts("");
 }
 
+void angular_history(Frame& frame) {
+  MotionChart yaw(MotionChart::Motion::yaw);
+  yaw.set_window(500s);
+  yaw.set_sample_capacity(50000);
+  const auto now = TimeSeriesChart::TimePoint{} + 1h;
+  for (int i = 0; i < 50000; ++i)
+    yaw.append_sample(now - 500s + i * 10ms, std::fmod(i * 0.25, 360.0));
+  yaw.advance_display_time(now);
+  benchmark("continuous yaw 50000", 32, [&](int) { frame.draw(yaw, 420, 200); });
+  benchmark("resize chart 50000", 32, [&](int i) { frame.draw(yaw, 340 + i * 4, 180 + i); });
+}
+
 int main(int argc, char** argv) {
   auto app = Gtk::Application::create("org.gtk_gauges.benchmark");
   if (!app->register_application()) return 1;
@@ -242,6 +254,11 @@ int main(int argc, char** argv) {
   }
   const auto* scale_env = g_getenv("GDK_SCALE");
   Frame frame(scale_env && std::string(scale_env) == "2" ? 2 : 1);
+  if (argc > 1 && std::string(argv[1]) == "--chart-extra") {
+    std::puts("workload                         CPU us    mean us     p50 us     p95 us     max us");
+    angular_history(frame);
+    return 0;
+  }
   WindAngleGauge angle;
   WindSpeedGauge speed;
   CompassGauge compass;
