@@ -46,10 +46,14 @@ jobs:
         run: xvfb-run -a -s "-screen 0 1920x1200x24" ctest --test-dir build --output-on-failure
 
       - name: Verify the installed CMake package
+        env:
+          GTK_A11Y: none
+          GSK_RENDERER: cairo
         run: |
           cmake --install build --prefix "$PWD/sdk-test"
           cmake -S examples/consumer -B consumer-build -G Ninja -DCMAKE_PREFIX_PATH="$PWD/sdk-test"
           cmake --build consumer-build
+          xvfb-run -a ./consumer-build/gtk_gauges_consumer --verify
 
       - name: Package
         run: |
@@ -103,10 +107,14 @@ jobs:
         run: xvfb-run -a -s "-screen 0 1920x1200x24" ctest --test-dir build --output-on-failure
 
       - name: Verify the installed CMake package
+        env:
+          GTK_A11Y: none
+          GSK_RENDERER: cairo
         run: |
           cmake --install build --prefix "$PWD/sdk-test"
           cmake -S examples/consumer -B consumer-build -G Ninja -DCMAKE_PREFIX_PATH="$PWD/sdk-test"
           cmake --build consumer-build
+          xvfb-run -a ./consumer-build/gtk_gauges_consumer --verify
 
       - name: Package
         run: |

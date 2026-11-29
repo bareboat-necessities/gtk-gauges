@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(gtk_gauges LANGUAGES CXX)
+project(gtk_gauges VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -61,6 +61,12 @@ configure_package_config_file(
   INSTALL_DESTINATION "${gtk_gauges_cmake_dir}"
 )
 
+write_basic_package_version_file(
+  "${CMAKE_CURRENT_BINARY_DIR}/gtk_gaugesConfigVersion.cmake"
+  VERSION ${PROJECT_VERSION}
+  COMPATIBILITY SameMinorVersion
+)
+
 install(TARGETS gtk_gauges EXPORT gtk_gaugesTargets)
 install(FILES
   src/gtk_gauges.hpp
@@ -79,7 +85,9 @@ install(FILES
   DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/gtk-gauges"
 )
 install(EXPORT gtk_gaugesTargets NAMESPACE gtk_gauges:: DESTINATION "${gtk_gauges_cmake_dir}")
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/gtk_gaugesConfig.cmake"
+install(FILES
+  "${CMAKE_CURRENT_BINARY_DIR}/gtk_gaugesConfig.cmake"
+  "${CMAKE_CURRENT_BINARY_DIR}/gtk_gaugesConfigVersion.cmake"
   DESTINATION "${gtk_gauges_cmake_dir}"
 )
 
