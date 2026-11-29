@@ -2,6 +2,8 @@
 
 #include <chrono>
 #include <cmath>
+#include <numbers>
+#include <vector>
 
 namespace {
 
@@ -9,6 +11,8 @@ namespace gauges = gtk_gauges;
 using Metric = gauges::EnvironmentalMetric;
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
+constexpr auto coastal_history = 2h;
+constexpr auto coastal_forecast = 22h;
 
 class EnvironmentDemo final : public Gtk::Window {
 public:
@@ -57,16 +61,19 @@ public:
     moon_.set_phase(0.34);
     sun_.set_events(6h + 34min, 19h + 46min, "Sample day");
 
-    attach(water_, sea_, 0, 0);
-    attach(water_, tide_, 1, 0);
-    attach(water_, current_, 2, 0);
-    attach(water_, depth_history_, 0, 1);
-    attach(water_, tide_history_, 1, 1);
-    attach(water_, current_history_, 2, 1);
+    attach(water_, sea_, 0, 0, 2);
+    attach(water_, tide_, 2, 0, 2);
+    attach(water_, current_, 4, 0, 2);
+    attach(water_, depth_history_, 0, 1, 3);
+    attach(water_, tide_prediction_, 3, 1, 3);
+    attach(water_, current_speed_prediction_, 0, 2, 3);
+    attach(water_, current_set_prediction_, 3, 2, 3);
 
-    for (auto age = std::chrono::minutes{24h}; age > 0min; age -= 5min) {
-      const auto time = start_ - age;
-      tide_history_.append_sample(time, tide_at(time));
+    tide_prediction_.set_window(coastal_history);
+    current_speed_prediction_.set_window(coastal_history);
+    current_set_prediction_.set_window(coastal_history);
+    for (auto age = std::chrono::minutes{coastal_history}; age > 0min; age -= 5min) {
+      record_coastal_observation(start_ - age);
     }
     for (auto age = 3600s; age > 0s; age -= 30s) add_history(start_ - age);
     update();
@@ -102,7 +109,6 @@ private:
     const double humidity = 66.2 - 4.0 * std::sin(t * 0.07 - 0.3);
     const double wind = 13.6 + 2.9 * std::sin(t * 0.31) + 1.2 * std::sin(t * 1.3);
     const double sun = 1.0 + 0.24 * std::sin(t * 0.27) + 0.13 * std::cos(t * 0.49);
-    const double speed = 1.4 + 0.22 * std::sin(t * 0.07 + 0.5);
     air_history_.append_sample(time, air);
     pressure_history_.append_sample(time, pressure);
     humidity_history_.append_sample(time, humidity);
@@ -110,23 +116,62 @@ private:
     lux_history_.append_sample(time, 41000 * sun);
     solar_history_.append_sample(time, 510 * sun);
     depth_history_.append_sample(time, 9.4 + 1.7 * std::sin(t * 0.11) + 0.36 * std::cos(t * 0.78));
-    current_history_.append_sample(time, speed);
     if (time < start_) return;
     air_.set_reading(air);
     pressure_.set_reading(pressure);
     humidity_.set_reading(humidity);
     wind_.set_reading(wind);
     sea_.set_reading(17.9 + 0.12 * std::sin(t * 0.05));
-    current_.set_current(speed, 63.0 + 12.0 * std::sin(t * 0.04));
+  }
+
+  struct CoastalReading {
+    double elevation;
+    double speed;
+    double direction;
+  };
+
+  CoastalReading predict_coastal(Clock::time_point time) const {
+    const double phase = minutes_at(time) * 0.00843;
+    const double east = 1.55 * std::sin(phase + 0.45);
+    const double north = 0.12 * std::cos(phase + 0.45);
+    return {tide_at(time), std::hypot(east, north),
+            std::atan2(east, north) * 180.0 / std::numbers::pi};
+  }
+
+  void record_coastal_observation(Clock::time_point time) {
+    auto reading = predict_coastal(time);
+    // A small synthetic measurement residual separates the observed and predicted traces.
+    reading.elevation += 0.04 * std::sin(minutes_at(time) * 0.16);
+    tide_prediction_.append_sample(time, reading.elevation);
+    current_speed_prediction_.append_sample(time, reading.speed);
+    current_set_prediction_.append_sample(time, reading.direction);
+    if (time >= start_) {
+      tide_.set_reading(reading.elevation);
+      current_.set_current(reading.speed, reading.direction);
+    }
+  }
+
+  void refresh_coastal_forecast(Clock::time_point now) {
+    using Point = gauges::TimeSeriesChart::TimedValue;
+    std::vector<Point> tide, speed, direction;
+    for (auto offset = 0min; offset <= coastal_forecast; offset += 5min) {
+      const auto time = now + offset;
+      const auto reading = predict_coastal(time);
+      tide.push_back({time, reading.elevation});
+      speed.push_back({time, reading.speed});
+      direction.push_back({time, reading.direction});
+    }
+    tide_prediction_.set_forecast(now, coastal_forecast, tide);
+    current_speed_prediction_.set_forecast(now, coastal_forecast, speed);
+    current_set_prediction_.set_forecast(now, coastal_forecast, direction);
   }
 
   bool update() {
     // Replay an hour of simulation per minute of wall time.
     const auto now = start_ + (Clock::now() - start_) * 60;
     add_history(now);
-    const double elevation = tide_at(now);
-    tide_.set_reading(elevation);
-    tide_history_.append_sample(now, elevation);
+    record_coastal_observation(now);
+    refresh_coastal_forecast(now);
     return true;
   }
 
@@ -147,8 +192,9 @@ private:
   gauges::EnvironmentalChart lux_history_{Metric::illuminance};
   gauges::EnvironmentalChart solar_history_{Metric::solar_radiation};
   gauges::EnvironmentalChart depth_history_{Metric::depth};
-  gauges::EnvironmentalChart tide_history_{Metric::tide_elevation};
-  gauges::EnvironmentalChart current_history_{Metric::current_speed};
+  gauges::EnvironmentalChart tide_prediction_{Metric::tide_elevation};
+  gauges::EnvironmentalChart current_speed_prediction_{Metric::current_speed};
+  gauges::EnvironmentalChart current_set_prediction_{Metric::current_direction};
   gauges::MoonPhaseGauge moon_;
   gauges::SolarEventsGauge sun_;
   gauges::CurrentGauge current_;

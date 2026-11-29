@@ -10,7 +10,7 @@ namespace gtk_gauges {
 
 enum class EnvironmentalMetric {
   air_temperature, pressure, humidity, wind_speed, illuminance, solar_radiation,
-  depth, sea_temperature, tide_elevation, current_speed
+  depth, sea_temperature, tide_elevation, current_speed, current_direction
 };
 
 class EnvironmentalGauge final : public MarineGauge {
@@ -27,7 +27,9 @@ private:
 class EnvironmentalChart final : public TimeSeriesChart {
 public:
   explicit EnvironmentalChart(EnvironmentalMetric metric);
-  bool append_sample(TimePoint time, std::optional<double> value) override;
+
+protected:
+  std::optional<double> prepare_value(std::optional<double> value) const override;
 
 private:
   EnvironmentalMetric metric_;
