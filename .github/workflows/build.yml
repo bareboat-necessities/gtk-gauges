@@ -30,7 +30,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             cmake ninja-build pkg-config \
-            libgtkmm-4.0-dev
+            libgtkmm-4.0-dev xvfb xauth
 
       - name: Configure (release)
         run: |
@@ -39,6 +39,17 @@ jobs:
       - name: Build
         run: |
           cmake --build build -j
+
+      - name: Run numerical, rendering, and showcase tests
+        env:
+          GTK_A11Y: none
+        run: xvfb-run -a -s "-screen 0 1920x1200x24" ctest --test-dir build --output-on-failure
+
+      - name: Verify the installed CMake package
+        run: |
+          cmake --install build --prefix "$PWD/sdk-test"
+          cmake -S examples/consumer -B consumer-build -G Ninja -DCMAKE_PREFIX_PATH="$PWD/sdk-test"
+          cmake --build consumer-build
 
       - name: Package
         run: |
@@ -76,7 +87,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             cmake ninja-build pkg-config \
-            libgtkmm-4.0-dev
+            libgtkmm-4.0-dev xvfb xauth
 
       - name: Configure (release)
         run: |
@@ -85,6 +96,17 @@ jobs:
       - name: Build
         run: |
           cmake --build build -j
+
+      - name: Run numerical, rendering, and showcase tests
+        env:
+          GTK_A11Y: none
+        run: xvfb-run -a -s "-screen 0 1920x1200x24" ctest --test-dir build --output-on-failure
+
+      - name: Verify the installed CMake package
+        run: |
+          cmake --install build --prefix "$PWD/sdk-test"
+          cmake -S examples/consumer -B consumer-build -G Ninja -DCMAKE_PREFIX_PATH="$PWD/sdk-test"
+          cmake --build consumer-build
 
       - name: Package
         run: |
@@ -145,6 +167,10 @@ jobs:
         shell: msys2 {0}
         run: |
           cmake --build build -j
+
+      - name: Run numerical tests
+        shell: msys2 {0}
+        run: ctest --test-dir build --output-on-failure -R '^numerics$'
 
       - name: Package portable zip (includes run.bat)
         shell: msys2 {0}
@@ -235,10 +261,33 @@ jobs:
           name: windows-x64
           path: gtk-gauges-${{ env.ARTIFACT_TAG }}-windows-x64.zip
 
+  linux-sanitizers:
+    name: linux (ASan + UBSan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config libgtkmm-4.0-dev xvfb xauth
+      - name: Build instrumented library, tests, and showcases
+        run: |
+          cmake -S . -B asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGTK_GAUGES_SANITIZE=ON
+          cmake --build asan --parallel 2
+      - name: Run sanitized tests
+        env:
+          GTK_A11Y: none
+          # Xvfb exercises Cairo. Avoid initializing Mesa's EGL backend.
+          GDK_DISABLE: gl
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/lsan.supp:print_suppressions=0
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: xvfb-run -a -s "-screen 0 1920x1200x24" ctest --test-dir asan --output-on-failure
+
   publish:
     name: publish to GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux-amd64, linux-arm64, windows-x64]
+    needs: [linux-amd64, linux-arm64, windows-x64, linux-sanitizers]
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts

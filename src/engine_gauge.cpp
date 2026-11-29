@@ -22,18 +22,7 @@ EngineGauge::EngineGauge(Instrument instrument) : instrument_(instrument) {
       set_title("ENGINE TEMP");
       break;
   }
-  apply_theme(MarineTheme{});
-  clear_value();
-}
-
-void EngineGauge::set_reading(std::optional<double> reading) {
-  reading = drawing::finite(reading);
-  if (reading) set_value(*reading);
-  else clear_value();
-}
-
-void EngineGauge::apply_theme(const MarineTheme& theme) {
-  auto& dial = style();
+  auto dial = style_;
   dial.start_deg = -222.0;
   dial.end_deg = 42.0;
   dial.major_ticks = instrument_ == Instrument::oil_pressure ? 5 : 7;
@@ -45,15 +34,23 @@ void EngineGauge::apply_theme(const MarineTheme& theme) {
   dial.needle_radius_frac = 0.68;
   dial.hub_radius_frac = 0.057;
   dial.show_unclamped_readout = true;
-  dial.face = theme.face;
-  dial.ring = theme.border;
-  dial.tick = theme.tick;
-  dial.text = theme.text;
-  dial.subtext = theme.muted;
-  dial.needle = instrument_ == Instrument::temperature ? theme.amber : theme.blue;
-  dial.hub = theme.text;
-  dial.font_family = theme.font_family;
-  queue_draw();
+  set_scale_style(dial);
+  apply_theme(MarineTheme{});
+}
+
+void EngineGauge::set_reading(std::optional<double> reading) {
+  CircularGauge::set_reading(Reading<double>::measured(reading));
+}
+
+bool EngineGauge::accepts_value(double reading) const {
+  return std::isfinite(reading) &&
+         (instrument_ == Instrument::temperature ? reading >= -273.15 : reading >= 0);
+}
+
+void EngineGauge::apply_theme(const MarineTheme& theme) {
+  auto palette = theme;
+  palette.needle = instrument_ == Instrument::temperature ? theme.amber : theme.blue;
+  CircularGauge::apply_theme(palette);
 }
 
 std::string EngineGauge::format_major_label(int major_index, double major_value) const {

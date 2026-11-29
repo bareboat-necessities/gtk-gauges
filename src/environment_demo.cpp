@@ -1,3 +1,4 @@
+#include "showcase_support.hpp"
 #include "environment_gauges.hpp"
 
 #include <chrono>
@@ -19,22 +20,11 @@ public:
   EnvironmentDemo() {
     set_title("Marine Environment Instruments");
     set_default_size(1110, 760);
-    add_css_class("environment-demo");
-    const auto css = Gtk::CssProvider::create();
-    css->load_from_data(R"(
-      .environment-demo { background-color: #0b1015; }
-      .environment-navigation button {
-        background: #12171c; color: #a9b7c5; border-color: #343e49; box-shadow: none;
-      }
-      .environment-navigation button:checked {
-        background: #20384b; color: #f1f5f9; border-color: #38a9fa;
-      }
-    )");
-    Gtk::StyleContext::add_provider_for_display(get_display(), css, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    gauges::showcase::set_widget_css(*this, "window { background-color: #0b1015; }");
 
     root_.set_margin(12);
     root_.set_spacing(10);
-    navigation_.add_css_class("environment-navigation");
+    navigation_.add_css_class("linked");
     navigation_.set_halign(Gtk::Align::CENTER);
     navigation_.set_stack(pages_);
     root_.append(navigation_);
@@ -44,6 +34,12 @@ public:
     add_page(weather_, "weather", "Weather");
     add_page(light_, "light", "Light & sky");
     add_page(water_, "water", "Water");
+    for (auto* button = navigation_.get_first_child(); button; button = button->get_next_sibling()) {
+      gauges::showcase::set_widget_css(*button, R"(
+        button { background: #12171c; color: #a9b7c5; border-color: #343e49; box-shadow: none; }
+        button:checked { background: #20384b; color: #f1f5f9; border-color: #38a9fa; }
+      )");
+    }
 
     attach(weather_, air_, 0, 0);
     attach(weather_, pressure_, 1, 0);
@@ -69,9 +65,16 @@ public:
     attach(water_, current_speed_prediction_, 0, 2, 3);
     attach(water_, current_set_prediction_, 3, 2, 3);
 
-    tide_prediction_.set_window(coastal_history);
-    current_speed_prediction_.set_window(coastal_history);
-    current_set_prediction_.set_window(coastal_history);
+    pressure_.set_display_unit(gauges::EnvironmentalUnit::kilopascals);
+    depth_history_.set_depth_reference(gauges::DepthReference::keel);
+    tide_.set_tide_datum("MLLW");
+    tide_prediction_.set_tide_datum("MLLW");
+    current_set_prediction_.set_direction_reference(gauges::HeadingReference::true_north);
+    for (auto* chart : {&tide_prediction_, &current_speed_prediction_, &current_set_prediction_}) {
+      chart->set_window(coastal_history);
+      chart->set_future_window(coastal_forecast);
+    }
+    if (g_getenv("GTK_GAUGES_SHOW_WATER")) pages_.set_visible_child("water");
     for (auto age = std::chrono::minutes{coastal_history}; age > 0min; age -= 5min) {
       record_coastal_observation(start_ - age);
     }
@@ -142,28 +145,47 @@ private:
     auto reading = predict_coastal(time);
     // A small synthetic measurement residual separates the observed and predicted traces.
     reading.elevation += 0.04 * std::sin(minutes_at(time) * 0.16);
-    tide_prediction_.append_sample(time, reading.elevation);
-    current_speed_prediction_.append_sample(time, reading.speed);
-    current_set_prediction_.append_sample(time, reading.direction);
+    const auto timestamp = wall_time(time);
+    tide_prediction_.append_observation(timestamp, reading.elevation);
+    current_speed_prediction_.append_observation(timestamp, reading.speed);
+    current_set_prediction_.append_observation(timestamp, reading.direction);
     if (time >= start_) {
       tide_.set_reading(reading.elevation);
       current_.set_current(reading.speed, reading.direction);
     }
   }
 
+  gauges::TimeSeriesChart::WallTime wall_time(Clock::time_point time) const {
+    return wall_start_ + (time - start_);
+  }
+
   void refresh_coastal_forecast(Clock::time_point now) {
-    using Point = gauges::TimeSeriesChart::TimedValue;
-    std::vector<Point> tide, speed, direction;
-    for (auto offset = 0min; offset <= coastal_forecast; offset += 5min) {
+    using Chart = gauges::TimeSeriesChart;
+    using Event = Chart::EventKind;
+    std::vector<Chart::Prediction> tide, speed, direction;
+    std::vector<Chart::ForecastEvent> tides, currents;
+    for (auto offset = 0min; offset <= coastal_forecast + 2h; offset += 5min) {
       const auto time = now + offset;
+      const auto stamp = wall_time(time);
       const auto reading = predict_coastal(time);
-      tide.push_back({time, reading.elevation});
-      speed.push_back({time, reading.speed});
-      direction.push_back({time, reading.direction});
+      tide.push_back({stamp, reading.elevation});
+      speed.push_back({stamp, reading.speed});
+      direction.push_back({stamp, reading.direction});
+      const auto previous = predict_coastal(time - 5min);
+      const auto next = predict_coastal(time + 5min);
+      if (reading.elevation > previous.elevation && reading.elevation > next.elevation)
+        tides.push_back({stamp, reading.elevation, Event::high_tide});
+      if (reading.elevation < previous.elevation && reading.elevation < next.elevation)
+        tides.push_back({stamp, reading.elevation, Event::low_tide});
+      if (reading.speed > previous.speed && reading.speed > next.speed)
+        currents.push_back({stamp, reading.speed, Event::current_maximum});
+      if (reading.speed < previous.speed && reading.speed < next.speed)
+        currents.push_back({stamp, reading.speed, reading.speed < 0.2 ? Event::slack_water : Event::current_minimum});
     }
-    tide_prediction_.set_forecast(now, coastal_forecast, tide);
-    current_speed_prediction_.set_forecast(now, coastal_forecast, speed);
-    current_set_prediction_.set_forecast(now, coastal_forecast, direction);
+    const Chart::ForecastIssue issue{wall_time(now), wall_time(now + 2h)};
+    tide_prediction_.set_predictions(issue, tide, tides);
+    current_speed_prediction_.set_predictions(issue, speed, currents);
+    current_set_prediction_.set_predictions(issue, direction);
   }
 
   bool update() {
@@ -171,7 +193,13 @@ private:
     const auto now = start_ + (Clock::now() - start_) * 60;
     add_history(now);
     record_coastal_observation(now);
-    refresh_coastal_forecast(now);
+    const auto display = wall_time(now);
+    for (auto* chart : {&tide_prediction_, &current_speed_prediction_, &current_set_prediction_})
+      chart->advance_display_time(display);
+    if (now >= next_issue_) {
+      refresh_coastal_forecast(now);
+      next_issue_ = now + 1h;
+    }
     return true;
   }
 
@@ -199,11 +227,13 @@ private:
   gauges::SolarEventsGauge sun_;
   gauges::CurrentGauge current_;
   const Clock::time_point start_ = Clock::now();
+  const gauges::TimeSeriesChart::WallTime wall_start_ =
+      std::chrono::time_point_cast<Clock::duration>(std::chrono::system_clock::now());
+  Clock::time_point next_issue_ = start_;
 };
 
 } // namespace
 
 int main(int argc, char** argv) {
-  auto app = Gtk::Application::create("org.bareboatnecessities.GtkGauges.EnvironmentDemo");
-  return app->make_window_and_run<EnvironmentDemo>(argc, argv);
+  return gtk_gauges::showcase::run<EnvironmentDemo>(argc, argv, "org.bareboatnecessities.GtkGauges.EnvironmentDemo");
 }

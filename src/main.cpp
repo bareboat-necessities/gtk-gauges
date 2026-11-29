@@ -1,5 +1,5 @@
 #include "wind_instrument.hpp"
-#include <gtkmm.h>
+#include "showcase_support.hpp"
 #include <cmath>
 #include <random>
 
@@ -10,27 +10,24 @@ public:
     set_default_size(720, 380);
     set_child(panel_);
 
-    // Apply a slightly more "LVGL default dark" feel
-    SailTheme t;
-    t.panel_bg = Gdk::RGBA("#0b0e12");
-    t.gauge.style.face = Gdk::RGBA("#10151c");
-    t.gauge.style.ring = Gdk::RGBA("#27313b");
-    t.gauge.style.tick = Gdk::RGBA("#d7dee8");
-    t.gauge.style.text = Gdk::RGBA("#eef4ff");
-    t.gauge.style.subtext = Gdk::RGBA("#9fb0c3");
-    t.gauge.style.needle = Gdk::RGBA("#ff453a");
-    t.gauge.style.hub = Gdk::RGBA("#eef4ff");
-    t.gauge.style.font_family = "Sans";
-    panel_.apply_theme(t);
+    gtk_gauges::GaugeTheme theme;
+    theme.panel = Gdk::RGBA("#0b0e12");
+    theme.face = Gdk::RGBA("#10151c");
+    theme.border = Gdk::RGBA("#27313b");
+    theme.tick = Gdk::RGBA("#d7dee8");
+    theme.text = Gdk::RGBA("#eef4ff");
+    theme.muted = Gdk::RGBA("#9fb0c3");
+    theme.needle = Gdk::RGBA("#ff453a");
+    panel_.apply_theme(theme);
+    panel_.set_stale_timeout(std::chrono::milliseconds{800});
 
-    start_time_ = Glib::DateTime::create_now_local().to_unix();
     Glib::signal_timeout().connect(sigc::mem_fun(*this, &DemoWindow::on_tick), 50);
   }
 
 private:
   bool on_tick() {
-    const auto now = Glib::DateTime::create_now_local();
-    const double t = (now.to_unix() - start_time_) + (now.get_microsecond() / 1e6);
+    const auto now = gtk_gauges::ReadingClock::now();
+    const double t = std::chrono::duration<double>(now - start_time_).count();
 
     // AWA in [-180,180]
     const double awa =  75.0 * std::sin(t * 0.35) + 25.0 * std::sin(t * 1.2);
@@ -40,12 +37,19 @@ private:
     speed_noise_ = 0.92 * speed_noise_ + 0.08 * dist_(rng_);
     const double aws = std::max(0.0, base + speed_noise_);
 
-    panel_.set_wind(awa, aws);
+    using Reading = gtk_gauges::Reading<double>;
+    if (std::fmod(t, 20.0) < 15.0) {
+      direction_ = Reading::measured(awa);
+    }
+    auto speed = std::fmod(t, 20.0) < 18.0 ? Reading::measured(aws) : Reading{};
+    panel_.set_wind_readings(direction_, speed);
+    panel_.refresh(now);
     return true;
   }
 
-  WindInstrumentPanel panel_;
-  double start_time_ = 0.0;
+  gtk_gauges::WindInstrumentPanel panel_;
+  const gtk_gauges::ReadingClock::time_point start_time_ = gtk_gauges::ReadingClock::now();
+  gtk_gauges::Reading<double> direction_;
 
   std::mt19937 rng_{12345};
   std::normal_distribution<double> dist_{0.0, 0.6};
@@ -53,6 +57,5 @@ private:
 };
 
 int main(int argc, char** argv) {
-  auto app = Gtk::Application::create("com.example.gtk.gauges.winddemo");
-  return app->make_window_and_run<DemoWindow>(argc, argv);
+  return gtk_gauges::showcase::run<DemoWindow>(argc, argv, "com.example.gtk.gauges.winddemo");
 }

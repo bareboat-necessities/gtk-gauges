@@ -2,6 +2,11 @@
 
 #include "circular_gauge.hpp"
 
+#include <gtkmm/box.h>
+#include <gtkmm/label.h>
+
+namespace gtk_gauges {
+
 // LVGL-ish theme bundle for the demo
 struct SailTheme {
   CircularGauge::Theme gauge;
@@ -20,22 +25,25 @@ class WindAngleGauge final : public CircularGauge {
 public:
   WindAngleGauge();
 
-  void set_angle_deg(double deg); // clamps to [-180, 180]
-  void set_speed_kn(double kn) { speed_kn_ = kn; queue_draw(); }
+  void set_angle_deg(double degrees);
+  void set_angle_reading(Reading<double> degrees);
+  void set_speed_kn(double knots);
+  void set_speed_reading(Reading<double> knots);
+  const Reading<double>& speed_reading() const { return speed_kn_; }
 
-  // IMPORTANT: theme application overwrites style_, so we re-apply gauge geometry after theming.
+  using CircularGauge::apply_theme;
   void apply_theme(const CircularGauge::Theme& theme);
 
 protected:
   double value_to_angle_rad(double v) const override;
   std::string format_major_label(int major_index, double major_value) const override;
-  std::string format_value_readout(double v) const override;
+  DataQuality readout_quality() const override;
+  std::string readout_text(DataQuality quality) const override;
 
 private:
-  static double clamp_180(double deg);
   void apply_geometry_overrides_();
 
-  double speed_kn_ = 0.0;
+  Reading<double> speed_kn_;
 };
 
 // Wind speed gauge: standard arc gauge
@@ -44,9 +52,11 @@ public:
   WindSpeedGauge();
   void set_speed_kn(double kn) { set_value(kn); }
 
+  using CircularGauge::apply_theme;
   void apply_theme(const CircularGauge::Theme& theme);
 
 private:
+  bool accepts_value(double value) const override;
   void apply_geometry_overrides_();
 };
 
@@ -55,12 +65,27 @@ public:
   WindInstrumentPanel();
 
   void apply_theme(const SailTheme& t);
+  void apply_theme(const GaugeTheme& theme);
   void set_wind(double awa_deg, double aws_kn);
+  void set_wind_readings(Reading<double> angle, Reading<double> speed);
+  void set_stale_timeout(ReadingClock::duration timeout);
+  void refresh(ReadingClock::time_point now = ReadingClock::now());
 
 private:
   WindAngleGauge angle_;
   WindSpeedGauge speed_;
 
+  void snapshot_vfunc(const Glib::RefPtr<Gtk::Snapshot>& snapshot) override;
+  void update_readout(ReadingClock::time_point now);
+
   Gtk::Label readout_;
+  ReadingClock::duration stale_timeout_{};
   SailTheme theme_;
 };
+
+} // namespace gtk_gauges
+
+using gtk_gauges::SailTheme;
+using gtk_gauges::WindAngleGauge;
+using gtk_gauges::WindInstrumentPanel;
+using gtk_gauges::WindSpeedGauge;

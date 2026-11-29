@@ -1,33 +1,70 @@
 #include "marine_drawing.hpp"
-#include "marine_gauges.hpp"
+#include "gauge_widget.hpp"
+
+#include <glibmm/ustring.h>
+#include <pango/pangocairo.h>
 
 #include <cairomm/fontface.h>
 
 #include <algorithm>
 #include <cmath>
-#include <iomanip>
+#include <charconv>
 #include <numbers>
-#include <sstream>
+
 
 namespace gtk_gauges::drawing {
+namespace {
+
+double channel(double value) {
+  return std::isfinite(value) ? std::clamp(value, 0.0, 1.0) : 0.0;
+}
+
+class DrawingPath {
+public:
+  explicit DrawingPath(const Context& cr) : cr_(cr->cobj()) {
+    if (cairo_has_current_point(cr_)) {
+      path_ = cairo_copy_path(cr_);
+      cairo_new_path(cr_);
+    }
+  }
+  ~DrawingPath() {
+    cairo_new_path(cr_);
+    if (path_) {
+      cairo_append_path(cr_, path_);
+      cairo_path_destroy(path_);
+    }
+  }
+  DrawingPath(const DrawingPath&) = delete;
+  DrawingPath& operator=(const DrawingPath&) = delete;
+private:
+  cairo_t* cr_;
+  cairo_path_t* path_ = nullptr;
+};
+
+} // namespace
 
 Point polar(Point center, double radius, double degrees) {
-  const double radians = degrees * std::numbers::pi / 180.0;
+  const double radians = degrees * (std::numbers::pi / 180.0);
   return {center.x + radius * std::sin(radians), center.y - radius * std::cos(radians)};
 }
 
 void color(const Context& cr, const Gdk::RGBA& rgba, double opacity) {
-  cr->set_source_rgba(rgba.get_red(), rgba.get_green(), rgba.get_blue(), rgba.get_alpha() * opacity);
+  cr->set_source_rgba(channel(rgba.get_red()), channel(rgba.get_green()),
+                      channel(rgba.get_blue()), channel(rgba.get_alpha()) * channel(opacity));
 }
 
 void line(const Context& cr, Point from, Point to, double width,
           const Gdk::RGBA& rgba, double opacity) {
+  if (!(width > 0.0) || !std::isfinite(width)) return;
+  const DrawingPath path(cr);
+  cr->save();
   color(cr, rgba, opacity);
   cr->set_line_width(width);
   cr->set_line_cap(Cairo::Context::LineCap::ROUND);
   cr->move_to(from.x, from.y);
   cr->line_to(to.x, to.y);
   cr->stroke();
+  cr->restore();
 }
 
 void arrow(const Context& cr, Point origin, double bearing, double length,
@@ -39,12 +76,22 @@ void arrow(const Context& cr, Point origin, double bearing, double length,
 }
 
 void dot(const Context& cr, Point center, double radius, const Gdk::RGBA& rgba) {
+  if (!(radius > 0.0) || !std::isfinite(radius)) return;
+  const DrawingPath path(cr);
+  cr->save();
   color(cr, rgba);
   cr->arc(center.x, center.y, radius, 0.0, 2.0 * std::numbers::pi);
   cr->fill();
+  cr->restore();
 }
 
 void rounded_rect(const Context& cr, double x, double y, double width, double height, double radius) {
+  if (width <= 0.0 || height <= 0.0) return;
+  radius = std::isfinite(radius) ? std::clamp(radius, 0.0, std::min(width, height) / 2.0) : 0.0;
+  if (radius == 0.0) {
+    cr->rectangle(x, y, width, height);
+    return;
+  }
   constexpr double quarter = std::numbers::pi / 2.0;
   cr->begin_new_sub_path();
   cr->arc(x + width - radius, y + radius, radius, -quarter, 0.0);
@@ -54,47 +101,108 @@ void rounded_rect(const Context& cr, double x, double y, double width, double he
   cr->close_path();
 }
 
+double font_scale(const GaugeTheme& theme) {
+  return std::isfinite(theme.font_scale) ? std::clamp(theme.font_scale, 0.5, 2.0) : 1.0;
+}
+
+namespace {
+
+void text_at(const Context& cr, const std::string& text, Point at, double size,
+             const Gdk::RGBA& ink, Align align, double width, bool centered_vertically,
+             const char* family = "Sans", bool bold = false) {
+  if (text.empty() || !(size > 0)) return;
+  const DrawingPath path(cr);
+  const auto valid = g_utf8_validate(text.c_str(), -1, nullptr);
+  const auto clean = valid ? Glib::ustring{} : Glib::ustring(text).make_valid();
+  const char* data = valid ? text.c_str() : clean.c_str();
+  color(cr, ink);
+
+  // Keep the default Latin appearance. Use shaping and fallback for other scripts.
+  for (auto* character = data; *character; character = g_utf8_next_char(character)) {
+    const auto codepoint = g_utf8_get_char(character);
+    if (codepoint < 0x300 || codepoint == 0x2014 || codepoint == 0x2212) continue;
+    auto* layout = pango_cairo_create_layout(cr->cobj());
+    auto* font = pango_font_description_new();
+    pango_font_description_set_family(font, family);
+    pango_font_description_set_weight(font, bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL);
+    pango_font_description_set_absolute_size(font, size * PANGO_SCALE);
+    pango_layout_set_font_description(layout, font);
+    pango_layout_set_text(layout, data, -1);
+    pango_layout_set_single_paragraph_mode(layout, true);
+    PangoRectangle box;
+    pango_layout_get_extents(layout, &box, nullptr);
+    if (width > 0 && box.width > width * PANGO_SCALE) {
+      pango_font_description_set_absolute_size(font, size * width / box.width * PANGO_SCALE * PANGO_SCALE);
+      pango_layout_set_font_description(layout, font);
+      pango_layout_get_extents(layout, &box, nullptr);
+    }
+    const double anchor = align == Align::center ? box.width * 0.5 : align == Align::right ? box.width : 0;
+    const double vertical = centered_vertically ? box.y + box.height * 0.5 : pango_layout_get_baseline(layout);
+    cr->move_to(at.x - (box.x + anchor) / PANGO_SCALE, at.y - vertical / PANGO_SCALE);
+    pango_cairo_show_layout(cr->cobj(), layout);
+    pango_font_description_free(font);
+    g_object_unref(layout);
+    return;
+  }
+
+  cr->set_font_size(size);
+  Cairo::TextExtents bounds;
+  cr->get_text_extents(data, bounds);
+  if (width > 0.0 && bounds.width > width) {
+    cr->set_font_size(size * width / bounds.width);
+    cr->get_text_extents(data, bounds);
+  }
+  const double anchor = align == Align::center ? bounds.width * 0.5 : align == Align::right ? bounds.width : 0;
+  const double vertical = centered_vertically ? bounds.y_bearing + bounds.height * 0.5 : 0.0;
+  cr->move_to(at.x - bounds.x_bearing - anchor, at.y - vertical);
+  cr->show_text(data);
+}
+
+} // namespace
+
 void label(const Context& cr, const MarineTheme& theme, const std::string& text, Point at, double size,
            const Gdk::RGBA& rgba, Align align, bool bold, double max_width) {
   cr->save();
-  cr->select_font_face(theme.font_family, Cairo::ToyFontFace::Slant::NORMAL,
+  const char* family = !theme.font_family.empty() && g_utf8_validate(theme.font_family.c_str(), -1, nullptr)
+      ? theme.font_family.c_str() : "Sans";
+  cr->select_font_face(family, Cairo::ToyFontFace::Slant::NORMAL,
                       bold ? Cairo::ToyFontFace::Weight::BOLD : Cairo::ToyFontFace::Weight::NORMAL);
-  cr->set_font_size(size);
-  Cairo::TextExtents bounds;
-  cr->get_text_extents(text, bounds);
-  if (max_width > 0.0 && bounds.width > max_width) {
-    cr->set_font_size(size * max_width / bounds.width);
-    cr->get_text_extents(text, bounds);
-  }
-
-  double anchor = 0.0;
-  if (align == Align::center) anchor = bounds.width * 0.5;
-  if (align == Align::right) anchor = bounds.width;
-  color(cr, rgba);
-  cr->move_to(at.x - (bounds.x_bearing + anchor), at.y - (bounds.y_bearing + bounds.height * 0.5));
-  cr->show_text(text);
+  text_at(cr, text, at, size * font_scale(theme), rgba, align, max_width, true, family, bold);
   cr->restore();
+}
+
+void baseline_label(const Context& cr, const std::string& text, Point at, double size,
+                    const Gdk::RGBA& ink, double max_width, bool centered_vertically,
+                    const char* family, bool bold) {
+  text_at(cr, text, at, size, ink, Align::center, max_width, centered_vertically, family, bold);
 }
 
 std::optional<double> finite(std::optional<double> value) {
   return value && std::isfinite(*value) ? value : std::nullopt;
 }
 
-std::optional<double> percent(std::optional<double> value) {
-  value = finite(value);
-  if (value) *value = std::clamp(*value, 0.0, 100.0);
-  return value;
+std::string number(double value, int decimals) {
+  if (!std::isfinite(value)) return "—";
+  constexpr double half_steps[]{0.5, 0.05, 0.005, 0.0005, 0.00005, 0.000005, 0.0000005};
+  decimals = std::clamp(decimals, 0, 6);
+  if (std::abs(value) < half_steps[decimals]) value = 0.0;
+  const bool scientific = std::abs(value) >= 1e6;
+  char buffer[48];
+  const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value,
+      scientific ? std::chars_format::scientific : std::chars_format::fixed,
+      scientific ? 2 : decimals);
+  return result.ec == std::errc{} ? std::string(buffer, result.ptr) : "—";
 }
 
-std::string number(double value, int decimals) {
-  std::ostringstream text;
-  if (std::abs(value) >= 1e6) {
-    text << std::scientific << std::setprecision(2) << value;
-  } else {
-    if (std::abs(value) < 0.5 * std::pow(10.0, -decimals)) value = 0.0;
-    text << std::fixed << std::setprecision(decimals) << value;
-  }
-  return text.str();
+std::string status_suffix(DataQuality status) {
+  if (status == DataQuality::estimated) return " EST";
+  if (status == DataQuality::stale) return " STALE";
+  return {};
+}
+
+std::string reading_text(const Reading<double>& reading, DataQuality status, int decimals, const char* unit) {
+  if (!reading.value) return quality_text(status);
+  return number(*reading.value, decimals) + unit + status_suffix(status);
 }
 
 } // namespace gtk_gauges::drawing

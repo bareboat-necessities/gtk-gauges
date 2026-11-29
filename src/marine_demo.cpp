@@ -1,3 +1,4 @@
+#include "showcase_support.hpp"
 #include "marine_gauges.hpp"
 
 #include <chrono>
@@ -19,13 +20,13 @@ public:
     dashboard_.set_row_homogeneous(true);
     set_child(dashboard_);
 
-    auto css = Gtk::CssProvider::create();
-    css->load_from_data(R"(
-      .marine-demo { background-color: #0b1015; }
-      .marine-demo frame { background-color: #12171c; border: 1px solid #343e49; border-radius: 10px; }
-    )");
-    add_css_class("marine-demo");
-    Gtk::StyleContext::add_provider_for_display(get_display(), css, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    gauges::showcase::set_widget_css(*this, "window { background-color: #0b1015; }");
+    gauges::GaugeTheme night;
+    night.panel = Gdk::RGBA("#18202a");
+    night.blue = Gdk::RGBA("#6cbbff");
+    compass_.apply_theme(night);
+    rudder_.set_limit_deg(35);
+    oil_.set_stale_timeout(std::chrono::milliseconds{1500});
 
     add_gauge(compass_, 0, 0);
     add_gauge(rudder_, 1, 0);
@@ -59,6 +60,8 @@ private:
   void add_engine_gauge(gauges::EngineGauge& gauge, int column) {
     auto* frame = Gtk::make_managed<Gtk::Frame>();
     frame->set_child(gauge);
+    gauges::showcase::set_widget_css(*frame,
+        "frame { background-color: #12171c; border: 1px solid #343e49; border-radius: 10px; }");
     add_gauge(*frame, column, 2);
   }
 
@@ -69,7 +72,10 @@ private:
     rudder_.set_angle_deg(-12.0 + 17.0 * std::sin(elapsed * 0.70));
     heel_.set_angle_deg(8.0 + 11.0 * std::sin(elapsed * 0.90));
     rpm_.set_reading(2620.0 + 180.0 * std::sin(elapsed * 0.30));
-    oil_.set_reading(52.0 + 3.0 * std::sin(elapsed * 0.30));
+    if (std::fmod(elapsed, 15.0) < 11.0) {
+      oil_.set_reading(52.0 + 3.0 * std::sin(elapsed * 0.30));
+    }
+    oil_.refresh();
     temperature_.set_reading(82.0 + 1.5 * std::sin(elapsed * 0.12));
 
     const auto local = Glib::DateTime::create_now_local();
@@ -103,6 +109,5 @@ private:
 } // namespace
 
 int main(int argc, char** argv) {
-  auto app = Gtk::Application::create("org.bareboatnecessities.GtkGauges.MarineDemo");
-  return app->make_window_and_run<MarineDemo>(argc, argv);
+  return gtk_gauges::showcase::run<MarineDemo>(argc, argv, "org.bareboatnecessities.GtkGauges.MarineDemo");
 }

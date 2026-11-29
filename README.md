@@ -1,254 +1,160 @@
 # gtk-gauges
 
-A reusable C++20 library of LVGL-inspired marine instruments for GTK4 and gtkmm. The widgets render with Cairo and accept readings from the host application.
+LVGL-inspired marine instruments for C++20, GTK4 and gtkmm-4.0. The library renders with Cairo and accepts measurements and forecasts supplied by the host application.
 
-The **wind demo** includes:
-- **AWA** (Apparent Wind Angle) gauge: **-180° .. +180°** (port negative, starboard positive)
-- **AWS** (Apparent Wind Speed) gauge: **0 .. 40 kn**
-- **Theming** (palette/typography/sizing) via a single theme struct
+## Build and install
 
----
+Dependencies are CMake 3.20+, a C++20 compiler, pkg-config, and GTK4 with gtkmm-4.0. Package names include `libgtkmm-4.0-dev` on Debian/Ubuntu, `gtkmm4.0-devel` on Fedora, and `gtkmm-4.0` on Arch.
 
-## Features
-
-* **GTK4 / gtkmm-4.0**
-* **Cairo-rendered** widget using `Gtk::DrawingArea`
-* Reusable `CircularGauge`:
-
-    * scale sweep, major/minor ticks
-    * major labels + centered readout
-    * needle + hub
-    * **colored arc zones** (value ranges)
-    * **themeable** (colors, font family, geometry)
-* Wind, marine, INS, and environmental showcases with sample readings
-
-## Marine instruments
-
-| Widget | Inputs and behavior |
-| --- | --- |
-| `CompassGauge` | Heading in degrees clockwise from true or magnetic north. The compass card rotates beneath a fixed lubber mark. |
-| `RudderGauge`, `HeelGauge` | Signed degrees. Port is negative and starboard is positive. The dial defaults to ±45° and `set_limit_deg()` changes its extent. The needle stops at the end of the scale while the readout shows the supplied angle. |
-| `TankLevelsGauge` | A list of named, individually colored tank levels on a 0–100% scale. The grid adds rows as needed. |
-| `EngineGauge` | Three independent dials. `Instrument::rpm` defaults to 0–6000 rpm, `Instrument::oil_pressure` to 0–120 psi, and `Instrument::temperature` to 0–120 °C. Set the range and any operating zones for your engine with `set_range()` and `set_zones()`. The readout keeps showing the supplied value beyond the needle's range. |
-| `ClockGauge` | Analog and 24-hour digital time, with an optional date label. Supply seconds since midnight in the host application's chosen time zone. |
-| `PowerFeedsGauge` | Shore, solar PV, inverter, AC and DC loads, and battery charge and power. Arrows follow the sign of each supplied watt reading. Positive means supply for shore and solar, consumption for loads, discharge for the battery, and DC-to-AC conversion for the inverter. |
-
-Marine readings use `std::optional`. Pass `std::nullopt` for unavailable telemetry. The widgets show a dash for missing readings. Measured zero remains a numeric zero. Call widget setters from the GTK thread. Use `MarineTheme` to customize colors and typography.
-
----
-
-## Requirements
-
-* C++20 compiler (GCC/Clang)
-* CMake ≥ 3.20
-* GTK4 + gtkmm-4.0 development packages
-* pkg-config
-
-### Package hints
-
-**Debian/Ubuntu:**
-
-* `libgtkmm-4.0-dev`
-
-**Fedora:**
-
-* `gtkmm4.0-devel`
-
-**Arch:**
-
-* `gtkmm-4.0`
-
-(Exact package names vary by distro.)
-
----
-
-## Build & Run
-
-```bash
-mkdir -p build
+```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
+cmake --build build --parallel
 ./build/wind_demo
 ./build/marine_demo
 ./build/ins_demo
 ./build/environment_demo
+cmake --install build --prefix "$PWD/sdk"
 ```
 
-The Windows archive is built with MSYS2 UCRT64. Use `run.bat`, `run.bat marine`, `run.bat ins`, or `run.bat environment` to select a showcase.
-
-## Marine INS instruments
-
-| Widget | Inputs and behavior |
-| --- | --- |
-| `ArtificialHorizonGauge` | Roll in degrees (positive with starboard down), pitch in degrees (positive with bow up), and heave in metres (positive up). The heave indicator shows displacement on its own ±1 m scale and the numeric readout keeps the full value. |
-| `WaveDirectionGauge` | Bearing waves come **from**, clockwise from the bow. Bow is 0°, starboard is 90°, stern is 180°, and port is 270°. Confidence is optional and uses 0–100%. |
-| `RateOfTurnGauge` | Degrees per minute, positive toward starboard. The default needle range is ±60 °/min. Use `set_limit_deg_per_min()` to change it. |
-| `MotionChart` | Four presets for heave, yaw, sway, and surge. Heave, sway, and surge are displacements in metres, positive up, starboard, and forward respectively. Yaw is clockwise in degrees and unwrapped within each uninterrupted run. |
-
-Charts use caller-supplied `std::chrono::steady_clock::time_point` timestamps. The newest timestamp anchors the view. The default window is 20 seconds and each chart retains at most 12,000 samples. Use `set_window()` and `set_sample_capacity()` to adjust it. Append `std::nullopt` to mark a gap. A sample at the newest timestamp replaces that reading, and older inserts are rejected. Call `clear()` before starting a new stream or changing the yaw reference. Yaw unwrapping assumes successive valid samples are separated by less than 180° of rotation.
-
-```cpp
-#include <gtk_gauges.hpp>
-
-gtk_gauges::ArtificialHorizonGauge horizon;
-gtk_gauges::MotionChart heave(gtk_gauges::MotionChart::Motion::heave);
-
-const auto received_at = std::chrono::steady_clock::now();
-horizon.set_attitude({.roll_deg = -2.0, .pitch_deg = 1.7, .heave_m = 0.12});
-heave.append_sample(received_at, 0.12);
-```
-
-## Environmental instruments
-
-| Measurement | Units and display |
-| --- | --- |
-| Air temperature, air pressure, relative humidity | °C, hPa, and percent, with independent current readings and history charts. |
-| Wind speed, illuminance, solar radiation | History in knots, lux, and W/m², respectively. |
-| Depth | History in metres below the caller's depth reference. Increasing depth plots downward. |
-| Sea water temperature | Current temperature in °C, with an optional history chart. |
-| Tide elevation | Live elevation and a forecast with a short observation trail, in metres relative to a consistent tidal datum. |
-| Current | Speed in knots and **set**, the direction water flows toward, clockwise from true or magnetic north. Forecasts show speed and set. Use a consistent north reference for measured and predicted bearings. |
-| Moon phase | Fraction of a lunation since new moon, from 0 inclusive to 1 exclusive. The disc uses a fixed orientation with waxing light on the right. |
-| Sunrise and sunset | Seconds since local midnight for a caller-selected civil date, with optional date label, polar day, or polar night. |
-
-`EnvironmentalGauge` and `EnvironmentalChart` take an `EnvironmentalMetric` preset. Each chart owns its history. The default environmental window is one hour and the tide window is 24 hours. Use `set_window()` and `set_sample_capacity()` to adjust retention. The preset charts use the same timestamp and gap rules as the INS charts. The host supplies measurements, moon phase, and solar events.
-
-```cpp
-#include <gtk_gauges.hpp>
-
-using gtk_gauges::EnvironmentalMetric;
-gtk_gauges::EnvironmentalGauge pressure(EnvironmentalMetric::pressure);
-gtk_gauges::EnvironmentalChart pressure_history(EnvironmentalMetric::pressure);
-pressure.set_reading(1016.4);
-pressure_history.append_sample(std::chrono::steady_clock::now(), 1016.4);
-```
-
-The Water showcase shows 2 hours of observations and 22 hours of predictions for tide elevation, current speed, and current set. The dashed trace starts at or after the **NOW** marker. Current set stays on a 0–360° scale. The trace wraps at north without a line through the middle of the chart.
-
-Use `set_window()` for the observation span and `set_forecast(now, horizon, points)` to supply future values. Time points use the same steady-clock timeline as observations. Forecasts replace the previous set and remain separate from the live reading. Use an empty vector or missing values to show forecast gaps. The showcase uses a synthetic tide and current model. Applications supply predictions from their chosen source.
-
-Use `TimeSeriesChart` directly for other signals. Its options set the title, units, precision, minimum axis span, scale, and the vertical axis direction.
-
-## Use the library
-
-For a source checkout, link to the CMake target from your application:
-
-```cmake
-set(GTK_GAUGES_BUILD_DEMOS OFF CACHE BOOL "Build gtk-gauges demos")
-add_subdirectory(gtk-gauges)
-target_link_libraries(my_app PRIVATE gtk_gauges::gtk_gauges)
-```
-
-For an installed build, run `cmake --install build --prefix /path/to/prefix`. Release archives include the installed package in `sdk/`. Point `CMAKE_PREFIX_PATH` at the install prefix or the extracted `sdk/` directory.
+The Windows package uses MSYS2 UCRT64. Run `run.bat`, `run.bat marine`, `run.bat ins`, or `run.bat environment`. Release archives include the installed SDK.
 
 ```cmake
 find_package(gtk_gauges CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE gtk_gauges::gtk_gauges)
 ```
 
-Create and update gauges in an existing GTK window or container:
+Set `CMAKE_PREFIX_PATH` to the SDK path. The same target is available through `add_subdirectory(gtk-gauges)`. Set `GTK_GAUGES_BUILD_DEMOS=OFF` and `BUILD_TESTING=OFF` for a library-only build. See [the external consumer](examples/consumer) for a complete GTK application using the installed package.
+
+## Public instruments
+
+| Class | Measurement and display |
+| --- | --- |
+| `CircularGauge` | Generic arc scale with configurable sweep, ticks, labels, zones, needle and numeric display. |
+| `WindAngleGauge`, `WindSpeedGauge`, `WindInstrumentPanel` | Independent apparent wind angle and speed, with a combined panel. Default speed scale 0–40 kn. |
+| `CompassGauge` | Rotating compass card, fixed lubber mark, true or magnetic heading. |
+| `RudderGauge`, `HeelGauge` | Signed degrees. The default scale is ±45° and adjustable with `set_limit_deg()`. |
+| `TankLevelsGauge` | Independent named 0–100% levels with caller-selected colors. |
+| `EngineGauge` | RPM (0–6000 rpm), oil pressure (0–120 psi), or engine temperature (0–120 °C). Each operating scale and its zones are configurable. |
+| `ClockGauge` | Analog and 24-hour digital time with an optional date label. |
+| `PowerFeedsGauge` | Shore, solar, inverter, AC/DC loads, battery charge, and signed power flow. |
+| `ArtificialHorizonGauge` | Roll, pitch and an independent heave indicator. `HorizonScale` sets roll scale, pitch projection and ladder spacing, and heave range. |
+| `WaveDirectionGauge`, `RateOfTurnGauge` | Relative wave direction and optional 0–100% confidence. Signed rate of turn with a configurable scale (default ±60 °/min). |
+| `MotionChart` | Heave, continuous yaw, sway and surge presets. |
+| `EnvironmentalGauge`, `EnvironmentalChart` | Air temperature, pressure, humidity, wind speed, illuminance, solar irradiance, depth, sea temperature, tide elevation, current speed and current set. |
+| `CurrentGauge` | Independently available speed and set, with true/magnetic reference. |
+| `MoonPhaseGauge`, `SolarEventsGauge` | Lunation phase, local sunrise and sunset, polar day/night. |
+| `TimeSeriesChart` | Shared history and forecast engine for additional scalar and angular channels. |
+
+`GaugeWidget` supplies render scheduling, freshness, accessibility, and bounded device-scale-aware caching. `MarineGauge` adds logical panel dimensions and aspect-preserving scaling. `CircularGauge` provides reusable arc geometry and an independent numeric display and needle position. Static and dynamic drawing share formatting, clipping, colors, and geometry helpers. Unicode text requiring shaping uses Pango.
+
+## Theme, range, and measurement quality
 
 ```cpp
 #include <gtk_gauges.hpp>
 
-gtk_gauges::CompassGauge compass;
-gtk_gauges::EngineGauge oil(gtk_gauges::EngineGauge::Instrument::oil_pressure);
-gtk_gauges::TankLevelsGauge tanks;
+using namespace std::chrono_literals;
+namespace gauges = gtk_gauges;
 
-compass.set_heading_deg(274.0, gtk_gauges::HeadingReference::magnetic_north);
-oil.set_reading(54.0);
-tanks.set_tanks({
-  {"Fuel", 58.3, Gdk::RGBA("#60ca86")},
-  {"Fresh water", std::nullopt},
+// Inside a GTK window constructor or callback.
+gauges::CompassGauge compass;
+gauges::GaugeTheme night;
+night.panel = Gdk::RGBA("#18202a");
+night.font_scale = 1.1;
+compass.apply_theme(night);
+compass.set_stale_timeout(2s);
+compass.set_heading_reading({274.0, gauges::ReadingClock::now(), gauges::DataQuality::estimated},
+                             gauges::HeadingReference::magnetic_north);
+```
+
+Apply the same `GaugeTheme` to multiple gauges or derive independent palettes. It controls faces, borders, fonts, port/starboard, quality and forecast colors. `set_scale_style()`, horizon and rate limits, zones and chart options control instrument configuration. Applying `GaugeTheme` leaves scale and calibration unchanged. Keep calibration and unit conversion of incoming sensor data in the host.
+
+Numeric and optional setters remain available. `std::nullopt` shows unavailable data and zero is a valid measurement wherever its physics allow. Rich setters use `Reading<T>` with a monotonic acquisition timestamp and a quality of `valid`, `estimated`, `stale`, `unavailable`, or `invalid`. Stale readings show a labeled last value where appropriate and hide their directional/position indicators. Forecast times use the system clock independently of freshness. Circular gauges retain the raw value, expose `displayed_value()` and `over_range()`, and clamp only the needle position. The legacy display policy also allows clamped numeric readouts. Out-of-range finite readings have a visible limit marker.
+
+Call `refresh()` on a single host dashboard timeout when using freshness or a minimum refresh interval. GTK coalesces ordinary redraws. A positive `set_refresh_interval()` defers painting and retains every accepted chart observation. The INS showcase ingests 200 Hz samples in chronological batches and limits chart display updates to 25 Hz.
+
+## Marine conventions
+
+| Channel | Reference, unit, and sign |
+| --- | --- |
+| Heading and absolute bearings | Degrees clockwise from true or magnetic north as explicitly selected by the host. Bearings wrap to [0°, 360°). |
+| Apparent wind | Wind comes **from** the indicated relative angle. Bow 0°, port negative, starboard positive, stern +180°. Both ±180° and equivalent turns point aft. Speed uses knots and is nonnegative. Amber marks bow and stern caution sectors. |
+| Wave direction | Waves come **from** the indicated relative bearing, clockwise from the bow. 90° is starboard, 270° is port. |
+| Current set | Water flows **toward** the indicated bearing. Supply the same true or magnetic north reference for measured and predicted set. |
+| Rudder, heel, roll and pitch | Negative rudder/heel is port and positive is starboard. Positive roll lowers starboard. Positive pitch raises the bow. Roll wraps to (−180°, +180°], and physical pitch lies within ±90°. |
+| Yaw and rate of turn | Clockwise positive. Yaw is in degrees and the motion chart unwraps adjacent samples within each uninterrupted run. Rate of turn uses degrees per minute, positive turning to starboard. |
+| Heave, surge, sway | Displacements in metres, positive up, forward and starboard respectively. |
+| Depth and tide | Depth is positive downward from the declared transducer, keel or waterline, in metres. Tide elevation is signed upward from the supplied vertical datum (for example MLLW). Reference setters label the values. The application supplies the appropriate offsets. |
+| Electrical power | Positive shore means importing. Positive solar means generating and positive load means consumption. Positive battery power means discharging and negative means charging. Positive inverter flow means DC-to-AC and negative means AC-to-DC. |
+| Civil time and moon | Clock and solar setters take seconds since midnight in the selected civil time zone and a host-formatted date. Absolute chart timestamps denote UTC instants; the coast charts format axis ticks in the process's local time zone. Moon phase is [0, 1) since new moon; waxing light is drawn on the right. |
+
+The horizon keeps its linear pitch projection by default at 2.3 design pixels per degree. Bow-up moves the horizon down, and starboard-down rotates the world counterclockwise against the fixed craft reticle. With the horizon outside the dial, the valid side fills the face, any visible pitch marks remain, and the pitch readout indicates a limit. The roll scale and heave indicator have separate limit markers.
+
+`set_display_unit()` controls environmental presentation. Inputs use the metric's native unit (°C, hPa, percent, kn, lx, W/m², m, or degrees). Supported alternatives are °F, kPa, inHg, m/s, km/h and ft. The chart keeps its original samples and transforms display values at render time. A unit change clears a fixed scale so it can be set again in the new displayed units.
+
+## History and forecasts
+
+Live charts accept monotonic samples through `append_sample()`. UTC histories and forecasts use `append_observation()` and `set_predictions()`. Each chart uses one time domain at a time. The newest observation is replaced on equal timestamp and older observations are rejected. Missing or invalid values break the trace and continuous yaw unwraps only between adjacent valid samples. A true intersample rotation of 180° is ambiguous and the implementation chooses the positive direction on a tie. History is bounded by both the chart's time window and sample capacity. The default cap is 12,000 samples and the supported maximum is 250,000. Decimation preserves first, last and extrema per device-pixel column for each continuous segment. Original history and predictions are independent of rendering resolution.
+
+```cpp
+using Chart = gtk_gauges::TimeSeriesChart;
+using namespace std::chrono_literals;
+gtk_gauges::EnvironmentalChart tide(gtk_gauges::EnvironmentalMetric::tide_elevation);
+tide.set_tide_datum("MLLW");
+tide.set_window(2h);
+tide.set_future_window(22h);
+
+const auto now = std::chrono::time_point_cast<Chart::TimePoint::duration>(
+    std::chrono::system_clock::now());
+tide.append_observation(now, observed_elevation);
+tide.set_predictions({forecast_generated_at, forecast_expiry}, supplied_predictions, supplied_events);
+tide.advance_display_time(now);
+```
+
+An issue has separate generation and expiration instants. Its predictions carry actual validity times and optional events carry time, value, and kind (high/low tide, maximum/minimum current, slack water). Supply these from your forecast source or compute them in the host. Prediction samples and events are bounded independently of observations. A replacement with invalid ordering or metadata leaves the previous issue intact. Forecast lines are dashed and future shading starts at **NOW**. Lines that cross the viewport edges are clipped between adjacent predictions, preserving missing-data gaps and bearing wraps. Observations continue to update while a forecast is active or after it expires. The legacy `set_forecast(now, horizon, points)` retains monotonic input support and expires at the last valid-time timestamp of the issue. Forecast-oriented environmental presets default to 2 hours of observations and 22 hours of predictions. Other environmental charts default to 1 hour, and motion charts to 20 seconds.
+
+Use `advance_display_time()` to advance the viewport even while no measurements arrive. It rejects backward steps and clock-domain changes. Supply a monotonic time stream, or call `clear()` and reinitialize the chart after a deliberate timeline reset. Absolute chart labels follow the host's daylight-saving offsets at each displayed instant. `set_vertical_range()` sets scale in display units. Wrapped bearings have a fixed 0–360° scale and split at north.
+
+## GTK threading and ownership
+
+Create, update, render, and destroy widgets on the GTK main thread. A worker may populate a queue of plain readings. A `Glib::Dispatcher` owned by the window can notify the GTK thread to drain that queue. Protect the queue with a mutex and release it before updating widgets.
+
+```cpp
+// GTK thread: connect once. The worker only touches the queue and dispatcher.
+delivery = dispatcher.connect([&] {
+  std::vector<Sample> batch;
+  {
+    std::scoped_lock lock(queue_mutex);
+    batch.swap(pending);
+  }
+  for (const auto& sample : batch)
+    heave.append_sample(sample.time, sample.metres);
 });
+// Shutdown on GTK thread: stop and join the producer, then disconnect delivery
+// before destroying the dispatcher and the widgets it updates.
 ```
 
----
+A single host-owned refresh callback can serve all gauges. No per-widget timer or display-wide styling is installed. Sensor acquisition, networking, decoding, forecasts and estimation live in host applications. Some accessibility descriptions contain the same labels and values used for the visible readout.
 
-## Wind demo customization
+## Compatibility
 
-### 1) Adjust sailing zones (AWA)
+- The canonical namespace is `gtk_gauges`. Existing global aliases for `CircularGauge`, the wind widgets, and `SailTheme` are retained. Include the GTK headers your code uses directly. Rebuild C++ consumers against the new headers and library.
+- `MarineTheme` is an alias of `GaugeTheme`. Existing `SailTheme` and `CircularGauge::Theme` remain adapters. For independent scale and appearance changes, use `set_scale_style()` and `apply_theme(const GaugeTheme&)`. Subclasses whose scale rendering depends on additional state should call `invalidate_face()` when it changes.
+- A new circular instrument starts unavailable until the first reading. AWA now wraps. Invalid tank percentages, humidity, confidence and negative wind speeds no longer appear as valid endpoint values. Adapter methods preserve existing unit and sign conventions.
+- Forecast-specific history presets use a shorter default observation window. Set the past and future spans explicitly for other layouts.
 
-Zones are configured in `WindInstrumentPanel::apply_theme()`:
+## Tests and benchmark
 
-```cpp
-// Red no-go around the bow:
-zones.push_back({-35.0,  35.0, theme_.accent_red,   0.90});
-
-// Green close-hauled window:
-zones.push_back({-60.0, -35.0, theme_.accent_green, 0.85});
-zones.push_back({ 35.0,  60.0, theme_.accent_green, 0.85});
+```sh
+GTK_A11Y=none xvfb-run -a -s "-screen 0 1920x1200x24" ctest --test-dir build --output-on-failure
+cmake -S . -B asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGTK_GAUGES_SANITIZE=ON
+cmake --build asan --parallel 2
+GTK_A11Y=none GDK_DISABLE=gl ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
+  LSAN_OPTIONS=suppressions="$PWD/tests/lsan.supp" UBSAN_OPTIONS=halt_on_error=1 \
+  xvfb-run -a -s "-screen 0 1920x1200x24" ctest --test-dir asan --output-on-failure
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGTK_GAUGES_BUILD_BENCHMARK=ON
+cmake --build build --target gtk_gauges_benchmark
+GTK_A11Y=none GSK_RENDERER=cairo xvfb-run -a /usr/bin/time -v \
+  ./build/gtk_gauges_benchmark dashboard.png
 ```
 
-Suggested typical alternatives:
-
-* no-go: ±40°
-* green: 40..70° (wider “good” window)
-
-### 2) Theme (LVGL-ish look)
-
-A single theme struct controls the look:
-
-```cpp
-SailTheme t;
-t.panel_bg = Gdk::RGBA("#0b0e12");
-
-t.gauge.style.face   = Gdk::RGBA("#10151c");
-t.gauge.style.ring   = Gdk::RGBA("#27313b");
-t.gauge.style.tick   = Gdk::RGBA("#d7dee8");
-t.gauge.style.text   = Gdk::RGBA("#eef4ff");
-t.gauge.style.subtext= Gdk::RGBA("#9fb0c3");
-t.gauge.style.needle = Gdk::RGBA("#ff453a");
-t.gauge.style.hub    = Gdk::RGBA("#eef4ff");
-
-t.gauge.style.font_family = "Sans";
-
-// geometry knobs
-t.gauge.style.ring_width_frac = 0.10;
-t.gauge.style.tick_len_major_frac = 0.12;
-t.gauge.style.tick_len_minor_frac = 0.07;
-```
-
-Apply it in `main.cpp`:
-
-```cpp
-panel_.apply_theme(t);
-```
-
-### 3) Feeding real data
-
-The demo uses a timer to animate values. Replace in `DemoWindow::on_tick()`:
-
-```cpp
-panel_.set_wind(awa_deg, aws_kn);
-```
-
----
-
-## Notes / Design
-
-* Rendering is done in `CircularGauge::on_draw_gauge()` using Cairo.
-* Mapping from value → needle angle is customizable by overriding `value_to_angle_rad()`.
-* Zones are drawn as arcs under ticks/labels for a clean instrument look.
-
----
-
-## Roadmap (nice next steps)
-
-* Needle smoothing (critically damped motion)
-* More zone types (bands, gradients, markers)
-* Optional “target” bug / second needle (e.g. TWA vs AWA)
-* Better typography scaling + label collision avoidance
-* Packaging (Meson option), CI builds, screenshots
-
-
----
-
-## Contributing
-
-PRs welcome:
-
-* keep it small, readable, and idiomatic C++
-* prefer simple structs over heavy abstraction
-* avoid global state; keep theming explicit
-
+See [benchmark methodology](benchmarks/README.md) for the measured workloads and the baseline procedure.

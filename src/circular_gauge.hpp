@@ -1,14 +1,14 @@
 #pragma once
 
-#include <gtkmm.h>
-#include <cairomm/context.h>
+#include "gauge_widget.hpp"
+
+#include <numbers>
 #include <string>
 #include <vector>
-#include <cmath>
-#include <algorithm>
-#include <numbers>
 
-class CircularGauge : public Gtk::DrawingArea {
+namespace gtk_gauges {
+
+class CircularGauge : public GaugeWidget {
 public:
   struct Zone {
     double from_value = 0.0;  // in gauge units
@@ -58,6 +58,7 @@ public:
     double needle_radius_frac = 0.72;
     double hub_radius_frac = 0.10;
     bool show_unclamped_readout = false;
+    bool operator==(const Style&) const = default;
   };
 
   struct Theme {
@@ -71,8 +72,13 @@ public:
   // Model
   void set_range(double min_v, double max_v);
   void set_value(double v);
+  void set_reading(Reading<double> reading);
   void clear_value();
-  bool has_value() const { return has_value_; }
+  bool has_value() const { return reading_.value.has_value(); }
+  const Reading<double>& reading() const { return reading_; }
+  std::optional<double> raw_value() const { return reading_.value; }
+  bool over_range() const;
+  std::optional<double> displayed_value() const;
   // Needle position in gauge units. Check has_value() after a reading is cleared.
   double value() const { return value_; }
 
@@ -88,7 +94,10 @@ public:
 
   // Theming
   void apply_theme(const Theme& theme);
-  Style& style() { return style_; }
+  void apply_theme(const GaugeTheme& theme);
+  void set_scale_style(const Style& style);
+  // Mutable access is retained for existing applications. Prefer set_scale_style().
+  Style& style() { legacy_style_access_ = true; return style_; }
   const Style& style() const { return style_; }
 
 protected:
@@ -98,9 +107,13 @@ protected:
   virtual double value_to_angle_rad(double v) const; // monotone mapping by default
   virtual std::string format_major_label(int major_index, double major_value) const;
   virtual std::string format_value_readout(double v) const;
+  virtual std::string readout_text(DataQuality quality) const;
+  virtual DataQuality readout_quality() const;
+  virtual bool accepts_value(double v) const;
+  void invalidate_face() { invalidate_static(); }
 
   // Helpers
-  static double deg_to_rad(double d) { return d * std::numbers::pi / 180.0; }
+  static double deg_to_rad(double d) { return d * (std::numbers::pi / 180.0); }
   static void set_source_rgba(const Cairo::RefPtr<Cairo::Context>& cr, const Gdk::RGBA& c, double alpha_mul = 1.0);
 
   // drawing helpers for zones
@@ -121,6 +134,13 @@ protected:
   Style style_;
 
 private:
-  double raw_value_ = 0.0;
-  bool has_value_ = true;
+  void draw_face(const Context& cr, double cx, double cy, double radius) const;
+  Reading<double> reading_;
+  Style cached_style_;
+  bool legacy_style_access_ = false;
+  int last_side_ = 0;
 };
+
+} // namespace gtk_gauges
+
+using gtk_gauges::CircularGauge;

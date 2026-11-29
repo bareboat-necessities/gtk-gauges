@@ -1,0 +1,2 @@
+# Fontconfig caches are process-global and also retained by GTK/Pango at exit.
+leak:libfontconfig.so
