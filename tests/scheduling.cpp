@@ -17,6 +17,7 @@ public:
   mutable unsigned frames = 0;
   int cache_side() const { return static_width(); }
   int cache_pixels() const { return static_surface() ? static_surface()->get_width() : 0; }
+  bool try_large_cache() { return static_cast<bool>(build_static(1025, 1025)); }
 private:
   std::string readout_text(DataQuality quality) const override {
     ++frames;
@@ -101,6 +102,7 @@ void coordinate_dashboard() {
 void settle_face() {
   Gtk::Window window;
   auto gauge = std::make_unique<Probe>();
+  CHECK(!gauge->try_large_cache());
   auto scheduler = std::make_shared<RefreshScheduler>();
   gauge->set_refresh_scheduler(scheduler);
   window.set_child(*gauge);

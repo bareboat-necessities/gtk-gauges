@@ -154,6 +154,14 @@ void charts() {
   CHECK(!yaw.set_vertical_range(5, 5) && yaw.set_vertical_range(-maximum, maximum));
   CHECK(yaw.append_sample(start + 7s, maximum));
 
+  MotionChart evicted(MotionChart::Motion::yaw);
+  evicted.set_window(100ms);
+  for (const int i : {0, 90, 180, 270, 350})
+    CHECK(evicted.append_sample(start + i * 10ms, i));
+  CHECK(evicted.sample_count() == 1 && evicted.latest_plotted_value() == 350);
+  CHECK(evicted.append_sample(start + 3500ms, 355));
+  CHECK(evicted.latest_plotted_value() == 355);
+
   const auto now = TimeSeriesChart::WallTime{} + 400000h;
   EnvironmentalChart tide(EnvironmentalMetric::tide_elevation);
   CHECK(tide.append_observation(now - 5min, 1.5));

@@ -184,6 +184,7 @@ private:
   std::optional<Seconds> retention_;
   std::size_t capacity_ = 12000;
   std::deque<Sample> samples_;
+  std::optional<Sample> retention_anchor_;
   detail::TraceIndex history_index_;
   std::optional<Forecast> forecast_;
   std::optional<Forecast> previous_forecast_;

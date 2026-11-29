@@ -171,7 +171,9 @@ bool TimeSeriesChart::append(Domain domain, TimePoint time, Reading<double> read
         (samples_.size() == capacity_ && time < samples_.front().time)) return false;
     const auto position = std::lower_bound(samples_.begin(), samples_.end(), time,
         [](const Sample& sample, TimePoint instant) { return sample.time < instant; });
-    const auto* anchor = position == samples_.begin() ? nullptr : &*std::prev(position);
+    const auto* anchor = position == samples_.begin()
+        ? (retention_anchor_ && retention_anchor_->time < time ? &*retention_anchor_ : nullptr)
+        : &*std::prev(position);
     auto sample = make_sample(time, reading.value, anchor, reading.quality);
     sample.received = reading.timestamp;
     auto inserted = position;
@@ -188,15 +190,26 @@ bool TimeSeriesChart::append(Domain domain, TimePoint time, Reading<double> read
   }
   const bool replace = !samples_.empty() && time == samples_.back().time;
   const auto preceding = samples_.size() - static_cast<std::size_t>(replace);
-  const auto* anchor = preceding == 0 ? nullptr : &samples_[preceding - 1];
+  const auto* anchor = preceding == 0
+      ? (retention_anchor_ && retention_anchor_->time < time ? &*retention_anchor_ : nullptr)
+      : &samples_[preceding - 1];
   auto sample = make_sample(time, reading.value, anchor, reading.quality);
   sample.received = reading.timestamp;
   if (replace) {
+    history_index_.replace_last(samples_.size(), [&](std::size_t i) {
+      return plot_value(i == preceding ? sample : samples_[i]);
+    });
     samples_.back() = sample;
-    history_index_.replace_last(samples_.size(), [this](std::size_t i) { return plot_value(samples_[i]); });
   } else {
-    history_index_.append(samples_.size(), plot_value(sample));
+    const auto projected = plot_value(sample);
+    const auto i = samples_.size();
     samples_.push_back(sample);
+    try {
+      history_index_.append(i, projected);
+    } catch (...) {
+      samples_.pop_back();
+      throw;
+    }
   }
   domain_ = domain;
   trim();
@@ -207,7 +220,8 @@ bool TimeSeriesChart::append(Domain domain, TimePoint time, Reading<double> read
 const TimeSeriesChart::Sample* TimeSeriesChart::anchor_at(TimePoint time) const {
   const auto end = std::upper_bound(samples_.begin(), samples_.end(), time,
       [](TimePoint point, const Sample& sample) { return point < sample.time; });
-  return end == samples_.begin() ? nullptr : &*std::prev(end);
+  if (end != samples_.begin()) return &*std::prev(end);
+  return retention_anchor_ && retention_anchor_->time <= time ? &*retention_anchor_ : nullptr;
 }
 
 bool TimeSeriesChart::set_forecast(TimePoint now, Seconds horizon,
@@ -260,10 +274,10 @@ bool TimeSeriesChart::set_predictions(ForecastIssue issue, const std::vector<Pre
       [](const ForecastEvent& a, const ForecastEvent& b) { return a.valid_at < b.valid_at; });
   if (future_window_ == Seconds::zero() && !forecast.samples.empty())
     future_window_ = Seconds(std::max(0.0, elapsed(forecast.samples.back().time, generation)));
+  build_forecast_index(forecast);
   const auto now = display_now();
   if (forecast_ && generation > forecast_->generated && forecast_at(now) == &*forecast_)
     previous_forecast_ = std::move(forecast_);
-  build_forecast_index(forecast);
   forecast_ = std::move(forecast);
   domain_ = Domain::absolute;
   data_changed();
@@ -316,6 +330,7 @@ void TimeSeriesChart::clear_vertical_range() {
 
 void TimeSeriesChart::clear() {
   samples_.clear();
+  retention_anchor_.reset();
   history_index_.clear();
   cursor_.reset();
   manual_set_ = false;
@@ -532,6 +547,7 @@ void TimeSeriesChart::trim() {
   const auto reference = samples_.back().time;
   while (!samples_.empty() && (samples_.size() > capacity_ ||
          elapsed(reference, samples_.front().time) > retention_.value_or(window_).count())) {
+    if (options_.scale == Scale::continuous_degrees) retention_anchor_ = samples_.front();
     samples_.pop_front();
     history_index_.pop_front();
   }
@@ -762,7 +778,7 @@ void TimeSeriesChart::draw(const Context& cr) const {
   };
 
   draw_trace(samples_, history_index_, history_begin, history_end, accent);
-  if (latest_value) dot(cr, {to_x(latest->time), to_y(*latest_value)}, 2.8, accent);
+  if (latest_value && has_indicator(status)) dot(cr, {to_x(latest->time), to_y(*latest_value)}, 2.8, accent);
   if (active && show_future) {
     constexpr double dashes[]{5.0, 3.0};
     cairo_set_dash(cr->cobj(), dashes, 2, 0);

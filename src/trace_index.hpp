@@ -47,10 +47,10 @@ public:
   void replace_last(std::size_t size, Project project) {
     const Position last = first_ + size - 1;
     const Position start = std::max(first_, last - last % block_size);
-    auto& block = blocks_.back();
-    block = {};
+    Block block;
     for (auto position = start; position <= last; ++position)
       block.add(position, project(static_cast<std::size_t>(position - first_)));
+    blocks_.back() = block;
   }
 
   void pop_front() {
