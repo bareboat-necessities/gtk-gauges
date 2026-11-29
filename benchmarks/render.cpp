@@ -309,7 +309,9 @@ using Chart = TimeSeriesChart;
 using Stamp = Chart::WallTime;
 using Sample = std::pair<Stamp, Reading<double>>;
 
-void import_profile() {
+void import_profile(int trial) {
+  if (trial < 1) std::abort();
+  std::printf("import trial %d\n", trial);
   const auto origin = Stamp{} + 120h;
   const auto run = [&](int retained, int incoming, bool delayed, bool bulk, bool shuffled) {
     Chart chart({"YAW", "°", 5, 2, Chart::Scale::continuous_degrees});
@@ -352,10 +354,13 @@ void import_profile() {
   for (const int count : {100, 1000, 10000, 100000}) {
     const bool delayed = count < 100000;
     const int retained = delayed ? 250000 : 150000;
+#if defined(GTK_GAUGES_BASELINE)
     run(retained, count, delayed, false, false);
-#if !defined(GTK_GAUGES_BASELINE)
-    run(retained, count, delayed, true, false);
-    run(retained, count, delayed, true, true);
+#else
+    for (int position = 0; position < 3; ++position) {
+      const int strategy = ((trial - 1) % 3 + position) % 3;
+      run(retained, count, delayed, strategy != 0, strategy == 2);
+    }
 #endif
   }
 }
@@ -654,7 +659,7 @@ int main(int argc, char** argv) {
     return 0;
   }
 #endif
-  if (mode == "--imports") { import_profile(); return 0; }
+  if (mode == "--imports") { import_profile(argc > 2 ? std::stoi(argv[2]) : 1); return 0; }
   if (mode == "--idle") { expired_idle_profile(); return 0; }
   const auto* scale_env = g_getenv("GDK_SCALE");
   const auto scale = scale_env && std::string_view(scale_env) == "2" ? 2 : 1;
