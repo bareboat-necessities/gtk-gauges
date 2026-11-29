@@ -24,7 +24,8 @@ struct TracePointLess {
 // Each contiguous pixel column emits its first, min, max and last timestamps.
 template<class Iterator, class Project, class Emit>
 void decimate_trace(Iterator begin, Iterator end, double pixels_per_unit, bool bearing,
-                    Project project, Emit emit) {
+                    Project project, Emit emit,
+                    std::optional<TracePoint> entry = {}, std::optional<TracePoint> exit = {}) {
   using Indexed = std::pair<std::size_t, TracePoint>;
   std::array<Indexed, 4> bucket{};
   std::size_t index = 0;
@@ -42,13 +43,13 @@ void decimate_trace(Iterator begin, Iterator end, double pixels_per_unit, bool b
     occupied = false;
   };
 
-  for (; begin != end; ++begin, ++index) {
-    const auto point = project(*begin);
+  const auto consume = [&](std::optional<TracePoint> point) {
+    const auto sequence = index++;
     if (!point) {
       flush();
       if (previous) emit(std::nullopt);
       previous.reset();
-      continue;
+      return;
     }
 
     const double pixel = std::floor(point->x * pixels_per_unit);
@@ -59,15 +60,18 @@ void decimate_trace(Iterator begin, Iterator end, double pixels_per_unit, bool b
          bucket[2].second.value - point->value > 180.0);
     if (pixel != column || crosses_north || spans_half_turn) flush();
     if (!occupied) {
-      bucket.fill({index, *point});
+      bucket.fill({sequence, *point});
       column = pixel;
       occupied = true;
     } else {
-      if (point->value < bucket[1].second.value) bucket[1] = {index, *point};
-      if (point->value > bucket[2].second.value) bucket[2] = {index, *point};
-      bucket[3] = {index, *point};
+      if (point->value < bucket[1].second.value) bucket[1] = {sequence, *point};
+      if (point->value > bucket[2].second.value) bucket[2] = {sequence, *point};
+      bucket[3] = {sequence, *point};
     }
-  }
+  };
+  if (entry) consume(entry);
+  for (; begin != end; ++begin) consume(project(*begin));
+  if (exit) consume(exit);
   flush();
 }
 

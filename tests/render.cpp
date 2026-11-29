@@ -191,6 +191,40 @@ void charts() {
   Snapshot(current, 420, 200);
 }
 
+void forecast_viewport() {
+  const auto now = TimeSeriesChart::WallTime{} + 10000h;
+  TimeSeriesChart chart({"SPARSE FORECAST", " m"});
+  chart.set_window(1h);
+  chart.set_future_window(2h);
+  CHECK(chart.advance_display_time(now));
+  CHECK(chart.set_predictions({now - 1h, now + 4h}, {{now - 1h, 1}, {now + 3h, 1}}));
+  const Snapshot across_edges(chart, 420, 200);
+  const auto blue_pixels = [](const Snapshot& snapshot, int y_begin, int y_end) {
+    int count = 0;
+    for (int x = 185; x < 397; ++x) {
+      for (int y = y_begin; y <= y_end; ++y) {
+        const auto pixel = snapshot.pixel(x, y);
+        if ((pixel & 0xff) > 160 && (pixel & 0xff) > ((pixel >> 16) & 0xff) + 100) ++count;
+      }
+    }
+    return count;
+  };
+  CHECK(blue_pixels(across_edges, 95, 109) > 100);
+  CHECK(chart.set_predictions({now - 1h, now + 4h},
+                              {{now - 1h, 1}, {now + 1h, std::nullopt}, {now + 3h, 1}}));
+  CHECK(blue_pixels(Snapshot(chart, 420, 200), 95, 109) == 0);
+
+  TimeSeriesChart bearing({"SPARSE SET", "°", 1, 0, TimeSeriesChart::Scale::bearing_degrees});
+  bearing.set_window(1h);
+  bearing.set_future_window(2h);
+  CHECK(bearing.advance_display_time(now));
+  CHECK(bearing.set_predictions({now - 1h, now + 4h}, {{now - 1h, 359}, {now + 3h, 1}}));
+  const Snapshot north_crossing(bearing, 420, 200);
+  CHECK(blue_pixels(north_crossing, 43, 59) > 20);
+  CHECK(blue_pixels(north_crossing, 145, 161) > 20);
+  CHECK(blue_pixels(north_crossing, 90, 112) == 0);
+}
+
 void check_horizon() {
   ArtificialHorizonGauge gauge;
   CHECK(!gauge.set_scale({.heave_limit_m = 0}));
@@ -343,6 +377,7 @@ int main() {
   CHECK(app->register_application());
   circular();
   charts();
+  forecast_viewport();
   check_horizon();
   render_matrix();
   scope_and_stress();

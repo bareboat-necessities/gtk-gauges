@@ -347,24 +347,46 @@ void TimeSeriesChart::draw(const Context& cr) const {
 
   auto forecast_begin = std::vector<Sample>::const_iterator{};
   auto forecast_end = std::vector<Sample>::const_iterator{};
-  auto plot_value = [&](const Sample& sample) { return display_value(sample.plotted); };
+  const auto plot_value = [&](const Sample& sample) { return display_value(sample.plotted); };
+  std::optional<detail::TracePoint> forecast_entry, forecast_exit;
   double low = 0.0, high = 0.0;
   bool has_points = false;
-  const auto include = [&](const Sample& sample) {
-    const auto value = plot_value(sample);
+  const auto include = [&](std::optional<double> value) {
     if (!value) return;
     if (!has_points && !centered) low = high = *value;
     low = std::min(low, *value);
     high = std::max(high, *value);
     has_points = true;
   };
-  std::for_each(history_begin, history_end, include);
+  std::for_each(history_begin, history_end, [&](const Sample& sample) { include(plot_value(sample)); });
   if (active && forecast_layout) {
     forecast_begin = std::lower_bound(forecast_->samples.begin(), forecast_->samples.end(), now,
         [](const Sample& sample, TimePoint time) { return sample.time < time; });
     forecast_end = std::partition_point(forecast_begin, forecast_->samples.end(),
         [&](const Sample& sample) { return elapsed(sample.time, now) <= horizon; });
-    std::for_each(forecast_begin, forecast_end, include);
+    const auto clip_segment = [&](const Sample& before, const Sample& after,
+                                  double seconds_from_now, double x) -> std::optional<detail::TracePoint> {
+      const auto a = plot_value(before);
+      const auto b = plot_value(after);
+      const double duration = elapsed(after.time, before.time);
+      if (!a || !b || duration <= 0) return std::nullopt;
+      const double fraction = (seconds_from_now - elapsed(before.time, now)) / duration;
+      if (fraction <= 0 || fraction >= 1) return std::nullopt;
+      double value = std::lerp(*a, *b, fraction);
+      if (bearings && std::abs(*b - *a) > 180.0) {
+        const double turn = *normalize_relative(*b - *a);
+        value = *normalize_bearing(*a + turn * fraction);
+      }
+      include(value);
+      return detail::TracePoint{x, value};
+    };
+    // Clip the connecting lines here so decimation and axis fitting use only
+    // the visible values. Forecast storage retains its original timestamps.
+    if (forecast_begin != forecast_->samples.begin() && forecast_begin != forecast_->samples.end())
+      forecast_entry = clip_segment(*std::prev(forecast_begin), *forecast_begin, 0, now_x);
+    if (forecast_end != forecast_->samples.begin() && forecast_end != forecast_->samples.end())
+      forecast_exit = clip_segment(*std::prev(forecast_end), *forecast_end, horizon, right);
+    std::for_each(forecast_begin, forecast_end, [&](const Sample& sample) { include(plot_value(sample)); });
   }
 
   if (bearings) {
@@ -430,7 +452,9 @@ void TimeSeriesChart::draw(const Context& cr) const {
   cr->user_to_device_distance(sx, sy);
   const double pixel_scale = std::hypot(sx, sy) * get_scale_factor();
 
-  const auto draw_trace = [&](auto begin, auto end, const auto& ink) {
+  const auto draw_trace = [&](auto begin, auto end, const Gdk::RGBA& ink,
+                              std::optional<detail::TracePoint> entry = {},
+                              std::optional<detail::TracePoint> exit = {}) {
     color(cr, ink);
     std::size_t run = 0;
     detail::TracePoint last{};
@@ -465,7 +489,7 @@ void TimeSeriesChart::draw(const Context& cr) const {
           }
           last = *point;
           ++run;
-        });
+        }, entry, exit);
     finish_run();
   };
 
@@ -474,7 +498,7 @@ void TimeSeriesChart::draw(const Context& cr) const {
   if (active && forecast_layout) {
     constexpr double dashes[]{5.0, 3.0};
     cairo_set_dash(cr->cobj(), dashes, 2, 0);
-    draw_trace(forecast_begin, forecast_end, s.forecast);
+    draw_trace(forecast_begin, forecast_end, s.forecast, forecast_entry, forecast_exit);
     cairo_set_dash(cr->cobj(), nullptr, 0, 0);
     double last_peak = now_x - 52;
     double last_trough = now_x - 52;
