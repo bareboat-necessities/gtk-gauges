@@ -421,8 +421,10 @@ void batch_history_and_quality() {
     const auto quality = i % 23 == 0 ? DataQuality::invalid : i % 3 == 0 ? DataQuality::estimated : DataQuality::valid;
     const Number value{i % 29 == 0 ? std::nullopt : std::optional(std::fmod(x * 23.5, 360.0)), received, quality};
     batch.push_back({t + x * 5ms, value});
-    expected[batch.back().time] = value;
+    if (x >= 304) expected[batch.back().time] = value;
   }
+  batch.push_back({t + 5520ms, {120, received, DataQuality::valid}});
+  expected[batch.back().time] = batch.back().reading;
   CHECK(chart.append_observations(batch));
   for (const auto& [stamp, reading] : expected) CHECK(reference.append_observation_reading(stamp, reading));
   CHECK(chart.sample_count() == reference.sample_count());
@@ -437,6 +439,22 @@ void batch_history_and_quality() {
     }
   }
   CHECK(Snapshot(chart, 420, 200).hash() == Snapshot(reference, 420, 200).hash());
+
+  Chart yaw({"YAW", "°", 5, 1, Chart::Scale::continuous_degrees});
+  yaw.set_history_retention(4s);
+  CHECK(yaw.advance_display_time(t + 11s));
+  CHECK(yaw.append_observation(t + 10s, 170));
+  CHECK(yaw.append_observation(t + 11s, 190));
+  const std::array too_old{Observation{t, {-170, received, DataQuality::valid}}};
+  CHECK(yaw.append_observations(too_old));
+  CHECK(yaw.inspect_at(t + 10s)->value == 170 && yaw.latest_plotted_value() == 190);
+  yaw.clear();
+  const std::array from_empty{
+      Observation{t, {170, received, DataQuality::valid}},
+      Observation{t + 1s, {190, received, DataQuality::valid}},
+      Observation{t + 10s, {200, received, DataQuality::valid}}};
+  CHECK(yaw.append_observations(from_empty) && yaw.sample_count() == 1);
+  CHECK(yaw.latest_plotted_value() == 200);
 
   Chart quality({"HEAVE", " m"});
   quality.set_stale_timeout(5ms);
@@ -477,21 +495,43 @@ void batch_history_and_quality() {
   class FragileChart : public Chart {
   public:
     FragileChart() : Chart({"PROJECTION", " m"}) {}
-    bool fail = false;
+    mutable int projections_before_failure = -1;
   private:
     std::optional<double> display_value(std::optional<double> value) const override {
-      if (fail) throw std::runtime_error("projection failed");
+      if (projections_before_failure == 0) throw std::runtime_error("projection failed");
+      if (projections_before_failure > 0) --projections_before_failure;
       return value;
     }
   } fragile;
-  CHECK(fragile.append_observation(t - 10s, 10));
-  fragile.fail = true;
+  CHECK(fragile.advance_display_time(t));
+  for (int i = 0; i < 700; ++i) CHECK(fragile.append_observation(t - 10s + i * 1ms, i % 11));
+  const auto before_failure = Snapshot(fragile, 420, 200).hash();
+  fragile.projections_before_failure = 80;
   try {
     fragile.append_observations(observations);
     CHECK(false);
   } catch (const std::runtime_error&) {}
-  fragile.fail = false;
-  CHECK(fragile.sample_count() == 1 && fragile.latest_plotted_value() == 10);
+  fragile.projections_before_failure = -1;
+  CHECK(fragile.sample_count() == 700 && fragile.latest_plotted_value() == 6);
+  CHECK(Snapshot(fragile, 420, 200).hash() == before_failure);
+}
+
+void continuous_forecast_events() {
+  using Chart = TimeSeriesChart;
+  Chart chart({"YAW", "°", 1, 0, Chart::Scale::continuous_degrees});
+  GaugeTheme theme;
+  theme.amber = Gdk::RGBA("#d40bd4");
+  chart.apply_theme(theme);
+  const auto t = Chart::WallTime{} + 10000h;
+  CHECK(chart.advance_display_time(t));
+  chart.set_future_window(2h);
+  CHECK(chart.set_predictions({t, t + 2h}, {{t, 170}, {t + 1h, 190}},
+      {{t + 1h, 190, Chart::EventKind::current_maximum}}));
+  const Snapshot frame(chart, 420, 200);
+  bool marked_at_top = false;
+  for (int y = 44; y < 66; ++y)
+    for (int x = 68; x < 398; ++x) marked_at_top |= frame.pixel(x, y) == 0xffd40bd4;
+  CHECK(marked_at_top);
 }
 
 void extreme_bearing_projection() {
@@ -712,6 +752,7 @@ int main() {
   chart_clocks_and_inspection();
   forecast_issue_history();
   batch_history_and_quality();
+  continuous_forecast_events();
   extreme_bearing_projection();
   forecast_viewport();
   check_horizon();

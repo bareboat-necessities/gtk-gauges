@@ -187,13 +187,14 @@ void chart_idle_deadlines() {
   chart.set_refresh_scheduler(scheduler);
   chart.set_window(1h);
   chart.set_future_window(8h);
-  const auto origin = ReadingClock::now();
+  auto origin = ReadingClock::now();
   const auto now = Chart::WallTime{} + 100000h;
   chart.set_clock_sources({{}, [&] { return now + 59s + (ReadingClock::now() - origin); }});
   window.set_child(chart);
   window.present();
   dispatch_until([&] { return chart.get_width() > 0; });
   CHECK(scheduler->pending_count() == 0);
+  origin = ReadingClock::now();
   CHECK(chart.set_predictions({now + 60s, now + 61s + 400ms, now + 60s + 500ms}, {{now + 3h, 5}}));
   dispatch_until([&] { return scheduler->pending_count() == 1; });
   CHECK(scheduler->wakeup_count() == 0);
@@ -225,6 +226,31 @@ void chart_idle_deadlines() {
   CHECK(scheduler->pending_count() == 0);
   CHECK(chart.advance_display_time(now + 61s));
   CHECK(chart.has_active_forecast() && scheduler->pending_count() == 0);
+}
+
+void schedule_across_prediction_gaps() {
+  using Chart = TimeSeriesChart;
+  Gtk::Window window;
+  Chart chart({"TIDE", " m"});
+  auto scheduler = std::make_shared<RefreshScheduler>();
+  chart.set_refresh_scheduler(scheduler);
+  chart.set_window(1s);
+  chart.set_future_window(2s);
+  chart.set_absolute_label_refresh(Chart::AbsoluteLabelRefresh::on_redraw);
+  const auto t = Chart::WallTime{} + 100000h;
+  window.set_child(chart);
+  window.present();
+  dispatch_until([&] { return chart.get_width() > 0; });
+  const auto origin = ReadingClock::now();
+  chart.set_clock_sources({{}, [&] { return t + (ReadingClock::now() - origin); }});
+  CHECK(chart.set_predictions({t - 1h, t + 1h},
+      {{t - 1h, 1}, {t + 400ms, std::nullopt}, {t + 2800ms, 2}, {t + 5s, 3}}));
+  dispatch_until([&] { return scheduler->pending_count() == 1; });
+  std::this_thread::sleep_for(150ms);
+  while (g_main_context_iteration(nullptr, false)) {}
+  CHECK(chart.has_active_forecast() && scheduler->wakeup_count() == 0);
+  dispatch_until([&] { return scheduler->wakeup_count() == 1; });
+  CHECK(ReadingClock::now() - origin >= 750ms);
 }
 
 void expire_forecast_without_updates() {
@@ -262,6 +288,7 @@ int main() {
   coordinate_dashboard();
   independent_contexts();
   chart_idle_deadlines();
+  schedule_across_prediction_gaps();
   settle_face();
   expire_forecast_without_updates();
 #endif

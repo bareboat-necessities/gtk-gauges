@@ -1,6 +1,7 @@
 #include "showcase_support.hpp"
 #include "environment_gauges.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <numbers>
@@ -241,7 +242,9 @@ private:
     const auto now = simulation_now();
     add_history(now);
     record_coastal_observation(now);
-    if (now >= next_issue_ - 1h) {
+    const auto current_issue = start_ + std::chrono::floor<std::chrono::hours>(now - start_);
+    next_issue_ = std::max(next_issue_, current_issue);
+    while (next_issue_ <= current_issue + 1h) {
       refresh_coastal_forecast(next_issue_);
       next_issue_ += 1h;
     }

@@ -165,6 +165,7 @@ private:
     std::vector<Sample> samples;
     std::vector<ForecastEvent> events;
     detail::TraceIndex index;
+    std::vector<TimePoint> signal_starts;
     bool has_content = false;
   };
 
@@ -195,8 +196,9 @@ private:
     long double span() const { return last - first; }
   };
   View viewport(TimePoint now) const;
-  void plan_clock_redraw(TimePoint now, View view, const Sample* latest,
-                         bool history_trace_visible, const Forecast* issue) const;
+  void plan_clock_redraw(TimePoint now, TimePoint ui_now, View view, const Sample* latest,
+                         bool history_trace_visible, const Forecast* issue, bool forecast_trace_visible,
+                         std::optional<TimePoint> next_visible_forecast) const;
   TimePoint clamp_view_start(TimePoint first, TimePoint now) const;
   TimePoint shift_time(TimePoint time, long double seconds) const;
   void touch_view();

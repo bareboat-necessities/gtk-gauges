@@ -112,12 +112,15 @@ void TimeSeriesChart::rebuild_history_index() {
 
 void TimeSeriesChart::build_forecast_index(Forecast& forecast) {
   forecast.index.clear();
-  forecast.has_content = !forecast.events.empty();
+  forecast.signal_starts.clear();
+  bool in_run = false;
   for (std::size_t i = 0; i < forecast.samples.size(); ++i) {
     const auto value = plot_value(forecast.samples[i]);
     forecast.index.append(i, value);
-    forecast.has_content |= value.has_value();
+    if (value && !in_run) forecast.signal_starts.push_back(forecast.samples[i].time);
+    in_run = value.has_value();
   }
+  forecast.has_content = !forecast.signal_starts.empty() || !forecast.events.empty();
 }
 
 void TimeSeriesChart::invalidate_display_projection() {
@@ -281,6 +284,8 @@ bool TimeSeriesChart::append_observations(std::span<const Observation> observati
       : std::max(samples_.back().time, instant(observations.back()));
   const auto retention = retention_.value_or(window_).count();
   const bool continuous = options_.scale == Scale::continuous_degrees;
+  const bool seed_turns = continuous && samples_.empty();
+  if (!seed_turns && elapsed(reference, instant(observations.back())) > retention) return true;
   auto anchor = retention_anchor_;
   std::deque<Sample> merged;
   auto old = samples_.begin();
@@ -294,9 +299,9 @@ bool TimeSeriesChart::append_observations(std::span<const Observation> observati
     } else {
       const auto time = instant(*input);
       while (std::next(input) != observations.end() && instant(*std::next(input)) == time) ++input;
-      if (old != samples_.end() && old->time == time) ++old;
       const auto& reading = (input++)->reading;
-      if (!continuous && elapsed(reference, time) > retention) continue;
+      if (!seed_turns && elapsed(reference, time) > retention) continue;
+      if (old != samples_.end() && old->time == time) ++old;
       sample = make_sample(time, reading.value, merged.empty() ? (anchor ? &*anchor : nullptr) : &merged.back(),
                            reading.quality);
       sample.received = reading.timestamp;
@@ -336,7 +341,7 @@ bool TimeSeriesChart::set_forecast(TimePoint now, Seconds horizon,
                                    const std::vector<TimedValue>& values) {
   if (!accepts_domain(Domain::monotonic) || !valid_duration(horizon) || values.size() > max_samples)
     return false;
-  Forecast forecast{now, now, std::nullopt, {}, {}, {}};
+  Forecast forecast{now, now, std::nullopt, {}, {}, {}, {}};
   const auto retained = std::count_if(values.begin(), values.end(),
       [&](const TimedValue& value) { return elapsed(value.time, now) <= horizon.count(); });
   if (static_cast<std::size_t>(retained) > forecast_retention_.sample_budget) return false;
@@ -363,7 +368,7 @@ bool TimeSeriesChart::set_predictions(ForecastIssue issue, const std::vector<Pre
       events.size() > forecast_retention_.sample_budget - values.size()) return false;
   const TimePoint generation(issue.generated_at.time_since_epoch());
   const TimePoint available(std::max(issue.generated_at, issue.available_at.value_or(issue.generated_at)).time_since_epoch());
-  Forecast forecast{generation, available, TimePoint(issue.expires_at.time_since_epoch()), {}, {}, {}};
+  Forecast forecast{generation, available, TimePoint(issue.expires_at.time_since_epoch()), {}, {}, {}, {}};
   forecast.samples.reserve(values.size());
   const auto* anchor = anchor_at(generation);
   for (const auto& value : values) {
@@ -640,8 +645,9 @@ void TimeSeriesChart::set_absolute_label_refresh(AbsoluteLabelRefresh policy) {
   data_changed();
 }
 
-void TimeSeriesChart::plan_clock_redraw(TimePoint now, View view, const Sample* latest,
-                                       bool history_trace_visible, const Forecast* issue) const {
+void TimeSeriesChart::plan_clock_redraw(TimePoint now, TimePoint ui_now, View view, const Sample* latest,
+                                       bool history_trace_visible, const Forecast* issue, bool forecast_trace_visible,
+                                       std::optional<TimePoint> next_visible_forecast) const {
   if (!get_mapped()) return;
   const bool following = following_clock();
   if (!following && return_at_) set_content_deadline(*return_at_);
@@ -650,11 +656,8 @@ void TimeSeriesChart::plan_clock_redraw(TimePoint now, View view, const Sample* 
 
   const long double rate = replay_running_ ? replay_rate_ : 1.0;
   const bool forecast_layout = future_window_ > Seconds::zero();
-  const bool shows_future = forecast_layout && view.last > 0;
   const bool active = forecast_layout && forecast_active(issue, now);
-  const bool forecast_in_view = active && shows_future && elapsed(issue->samples.front().time, now) <= view.last;
   const auto upcoming = next_activation(now);
-  const auto ui_now = ReadingClock::now();
   const auto schedule_after = [&](long double seconds) {
     const auto next = shifted(ui_now, std::max(seconds / rate, 0.001L));
     if (next > ui_now) set_content_deadline(next);
@@ -668,8 +671,8 @@ void TimeSeriesChart::plan_clock_redraw(TimePoint now, View view, const Sample* 
     if (issue->expires) boundary(*issue->expires);
     if (issue->samples.back().time != TimePoint::max())
       boundary(issue->samples.back().time + TimePoint::duration{1});
-    if (following && shows_future && !forecast_in_view)
-      boundary(shifted(issue->samples.front().time, -view.last));
+    if (following && !forecast_trace_visible && next_visible_forecast)
+      boundary(shifted(*next_visible_forecast, -view.last));
   }
   const auto future = std::upper_bound(samples_.begin(), samples_.end(), now,
       [](TimePoint time, const Sample& sample) { return time < sample.time; });
@@ -679,14 +682,14 @@ void TimeSeriesChart::plan_clock_redraw(TimePoint now, View view, const Sample* 
     if (last < TimePoint::max()) boundary(last + TimePoint::duration{1});
   }
 
-  if ((history_trace_visible && following) || forecast_in_view) {
+  if ((history_trace_visible && following) || forecast_trace_visible) {
     // An upper bound of 25 Hz in real time, with slower redraws for wide windows.
     const auto pixels = static_cast<long double>(std::max(1, get_width())) * get_scale_factor();
     schedule_after(std::max(0.04L * rate, view.span() / pixels));
   }
   if (domain_ == Domain::absolute && forecast_layout &&
       (label_refresh_ == AbsoluteLabelRefresh::always ||
-       (label_refresh_ == AbsoluteLabelRefresh::with_data && (history_trace_visible || forecast_in_view))) &&
+       (label_refresh_ == AbsoluteLabelRefresh::with_data && (history_trace_visible || forecast_trace_visible))) &&
       following) {
     const auto epoch = std::chrono::duration<long double>(now.time_since_epoch()).count();
     for (const auto offset : {view.first, view.last}) {
@@ -780,6 +783,7 @@ void TimeSeriesChart::draw(const Context& cr) const {
                        options_.accent == Accent::amber ? s.amber : s.blue;
   const bool bearings = options_.scale == Scale::bearing_degrees;
   const bool centered = options_.scale == Scale::symmetric_zero;
+  const auto ui_now = ReadingClock::now();
   const auto now = display_now();
   const auto view = viewport(now);
   const auto* forecast = forecast_at(now);
@@ -827,7 +831,19 @@ void TimeSeriesChart::draw(const Context& cr) const {
   auto events_end = std::vector<ForecastEvent>::const_iterator{};
   const auto event_time = [](const ForecastEvent& event) { return TimePoint(event.valid_at.time_since_epoch()); };
   const auto event_value = [&](const ForecastEvent& event) {
-    return trace_value(make_sample(event_time(event), event.value, nullptr));
+    const auto time = event_time(event);
+    const Sample* anchor = nullptr;
+    if (options_.scale == Scale::continuous_degrees) {
+      const auto next = std::lower_bound(forecast->samples.begin(), forecast->samples.end(), time,
+          [](const Sample& sample, TimePoint time) { return sample.time < time; });
+      if (next != forecast->samples.end() && next->time == time && next->plotted)
+        anchor = &*next;
+      else if (next != forecast->samples.begin() && std::prev(next)->plotted)
+        anchor = &*std::prev(next);
+      else if (next != forecast->samples.end() && next->plotted)
+        anchor = &*next;
+    }
+    return trace_value(make_sample(time, event.value, anchor));
   };
   std::optional<detail::TracePoint> forecast_entry, forecast_exit;
   double low = 0.0, high = 0.0;
@@ -840,17 +856,25 @@ void TimeSeriesChart::draw(const Context& cr) const {
     has_points = true;
   };
   const auto fit = [&](const auto& samples, const detail::TraceIndex& index, auto begin, auto end) {
+    bool has_values = false;
     index.visit(static_cast<std::size_t>(begin - samples.begin()), static_cast<std::size_t>(end - samples.begin()),
         [&](const auto& block, std::size_t) {
           if (block.valid) {
             include(block.minimum);
             include(block.maximum);
+            has_values = true;
           }
           return true;
-        }, [&](std::size_t i) { include(plot_value(samples[i])); });
+        }, [&](std::size_t i) {
+          const auto value = plot_value(samples[i]);
+          include(value);
+          has_values |= value.has_value();
+        });
+    return has_values;
   };
-  fit(samples_, history_index_, history_begin, history_end);
-  plan_clock_redraw(now, view, latest, has_points, forecast);
+  const bool history_trace_visible = fit(samples_, history_index_, history_begin, history_end);
+  bool forecast_trace_visible = false;
+  std::optional<TimePoint> next_visible_forecast;
   if (active && show_future) {
     const auto leading = std::max(0.0L, view.first);
     forecast_begin = std::partition_point(forecast->samples.begin(), forecast->samples.end(),
@@ -871,14 +895,27 @@ void TimeSeriesChart::draw(const Context& cr) const {
       forecast_entry = clip_segment(*std::prev(forecast_begin), *forecast_begin, leading, offset_x(leading));
     if (forecast_end != forecast->samples.begin() && forecast_end != forecast->samples.end())
       forecast_exit = clip_segment(*std::prev(forecast_end), *forecast_end, view.last, right);
-    fit(forecast->samples, forecast->index, forecast_begin, forecast_end);
+    forecast_trace_visible = fit(forecast->samples, forecast->index, forecast_begin, forecast_end) ||
+        forecast_entry.has_value() || forecast_exit.has_value();
     events_begin = std::partition_point(forecast->events.begin(), forecast->events.end(),
         [&](const ForecastEvent& event) { return elapsed(event_time(event), now) < leading; });
     events_end = std::partition_point(events_begin, forecast->events.end(),
         [&](const ForecastEvent& event) { return elapsed(event_time(event), now) <= view.last; });
     if (!has_points)
       for (auto event = events_begin; event != events_end; ++event) include(event_value(*event));
+    forecast_trace_visible = forecast_trace_visible || std::any_of(events_begin, events_end,
+        [&](const ForecastEvent& event) { return event_value(event).has_value(); });
+    if (!forecast_trace_visible && get_mapped()) {
+      const auto next = std::partition_point(forecast->signal_starts.begin(), forecast->signal_starts.end(),
+          [&](TimePoint time) { return elapsed(time, now) <= view.last; });
+      if (next != forecast->signal_starts.end()) next_visible_forecast = *next;
+      if (events_end != forecast->events.end() &&
+          (!next_visible_forecast || event_time(*events_end) < *next_visible_forecast))
+        next_visible_forecast = event_time(*events_end);
+    }
   }
+  plan_clock_redraw(now, ui_now, view, latest, history_trace_visible, forecast, forecast_trace_visible,
+                    next_visible_forecast);
 
   if (bearings) {
     low = 0;
